@@ -6,9 +6,10 @@
     <xrefs>
         <xref type="bio.tools">MHCquant</xref>
     </xrefs>
-    <expand macro="requirements">
-        <container type="docker">quay.io/biocontainers/pyopenms:3.4.1--py312h6b06db6_2</container>
-    </expand>
+    <expand macro="requirements"/>
+    <required_files>
+        <include path="get_ion_annotations.py"/>
+    </required_files>
     <version_command>echo @TOOL_VERSION@</version_command>
     <command detect_errors="aggressive"><![CDATA[
 python '$__tool_directory__/get_ion_annotations.py'
@@ -26,7 +27,7 @@ python '$__tool_directory__/get_ion_annotations.py'
     $use_z_ions
     ]]></command>
     <inputs>
-        <param name="spectra" argument="--input" type="data" format="mzml" multiple="true" label="Replicate mzML files of one sample" help="The mzML files of the sample, in the same order as they were merged by IDMerger"/>
+        <param name="spectra" argument="--input" type="data" format="mzml" multiple="true" label="Replicate mzML files of one sample" help="All mzML files of the sample, in the order recorded in the merged idXML's spectra_data list"/>
         <param name="idxml" argument="--filtered_idXML" type="data" format="idxml" label="FDR-filtered idXML" help="Contains the final peptide identifications of the sample (one hit per peptide identification)"/>
         <param argument="--precursor_charge" type="text" value="2:3" label="Precursor charge range" help="Minimum:maximum precursor charge, e.g. 2:3. Only the minimum of the range is used: fragment ion charges are derived from the precursor charge of each peptide hit (hit charge minus one, at least 1)">
             <validator type="regex" message="Charge range as min:max, e.g. 2:3">^\d+:\d+$</validator>
@@ -46,10 +47,12 @@ python '$__tool_directory__/get_ion_annotations.py'
             <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
             <param name="idxml" value="ionannotator.idxml"/>
             <output name="all_peaks" file="all_peaks_default.tsv" compare="diff" lines_diff="2"/>
-            <output name="matching_ions" file="matching_ions_default.tsv" compare="diff"/>
+            <!-- OpenMS theoretical masses vary at floating-point precision between runs.
+                 Match the first nine decimal places and all other columns exactly. -->
+            <output name="matching_ions" file="matching_ions_default.tsv.re" compare="re_match"/>
         </test>
         <test expect_num_outputs="2">
-            <param name="spectra" value="ionannotator_rep1.mzml"/>
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
             <param name="idxml" value="ionannotator.idxml"/>
             <param name="use_x_ions" value="true"/>
             <param name="use_z_ions" value="true"/>
@@ -58,9 +61,41 @@ python '$__tool_directory__/get_ion_annotations.py'
                     <has_text text="Ion_ID"/>
                     <has_text text="Is_matching_ion"/>
                     <has_text text="STETLTKKLS"/>
+                    <has_text text="in/HepG2_rep2_small_mzML.mzML"/>
+                    <has_n_lines n="853"/>
                 </assert_contents>
             </output>
-            <output name="matching_ions" file="matching_ions_xz.tsv" compare="diff"/>
+            <output name="matching_ions" file="matching_ions_xz.tsv.re" compare="re_match"/>
+        </test>
+        <test expect_failure="true">
+            <param name="spectra" value="ionannotator_rep1.mzml"/>
+            <param name="idxml" value="ionannotator.idxml"/>
+            <assert_stderr>
+                <has_text text="The idXML references 2 spectra data file(s), but 1 mzML file(s) were provided"/>
+            </assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
+            <param name="idxml" value="ionannotator_missing_index.idxml"/>
+            <assert_stderr>
+                <has_text text="A peptide identification is missing 'id_merge_index'"/>
+                <has_text text="'merge_proteins_add_PSMs' and 'annotate_file_origin' enabled"/>
+            </assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
+            <param name="idxml" value="ionannotator_invalid_index.idxml"/>
+            <assert_stderr>
+                <has_text text="Invalid 'id_merge_index' 2"/>
+            </assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
+            <param name="idxml" value="ionannotator_unmerged.idxml"/>
+            <assert_stderr>
+                <has_text text="The idXML must contain exactly one merged identification run"/>
+                <has_text text="'merge_proteins_add_PSMs' and 'annotate_file_origin' enabled"/>
+            </assert_stderr>
         </test>
     </tests>
     <help format="markdown"><![CDATA[
@@ -74,8 +109,8 @@ For every peak of every MS2 spectrum referenced by the filtered idXML, the tool 
 
 **Inputs**
 
-- **Replicate mzML files of one sample**: the MS2 spectra of the sample. Provide all replicate mzML files that were merged into the idXML by IDMerger, **in the same order as they were passed to IDMerger** (peptide identifications are matched to the mzML files by their position).
-- **FDR-filtered idXML**: the final peptide identifications of the sample, e.g. the output of OpenMS IDFilter at the desired peptide-level FDR. Each peptide identification must contain a single peptide hit. The idXML must have been created by OpenMS IDMerger with `annotate_file_origin` enabled (the default in the Galaxy IDMerger wrapper) so that peptide identifications can be assigned to their source mzML files.
+- **Replicate mzML files of one sample**: the MS2 spectra of the sample. Provide all mzML files referenced in the merged idXML's `spectra_data` list, **in that order** (peptide identifications are matched to the mzML files by their position). For separately searched replicates merged once, this is the order in which they were passed to IDMerger. Missing or extra files are rejected; the tool cannot verify that files supplied in the correct number are in the correct order.
+- **FDR-filtered idXML**: the final peptide identifications of the sample, e.g. the output of OpenMS IDFilter at the desired peptide-level FDR. Each peptide identification must contain a single peptide hit. Create the merged idXML with OpenMS IDMerger with **both `merge_proteins_add_PSMs` and `annotate_file_origin` enabled**. This produces a single identification run with a combined `spectra_data` list and an `id_merge_index` on each peptide identification. Enabling `annotate_file_origin` alone only writes `file_origin` and is insufficient. Preserve this metadata during FDR filtering.
 
 -----
 

@@ -8,12 +8,21 @@
 # generic names (e.g. dataset_1234.dat), so the file names recorded in the
 # idXML's `spectra_data` meta value do not match at runtime.
 
-from typing import Tuple
-from pyopenms import *
-import pandas as pd
-import numpy as np
 import argparse
-import sys
+from typing import Tuple
+
+import numpy as np
+import pandas as pd
+from pyopenms import (
+    IdXMLFile,
+    MSExperiment,
+    MSSpectrum,
+    MzMLFile,
+    PeptideIdentification,
+    SpectrumAlignment,
+    SpectrumLookup,
+    TheoreticalSpectrumGenerator,
+)
 
 
 def parse_arguments() -> Tuple[argparse.ArgumentParser, argparse.Namespace]:
@@ -154,32 +163,32 @@ def __main__():
     peptide_ids = []
     # Each peptide ID should only contain one hit in the FDR_filtered idXML
     IdXMLFile().load(args.filtered_idXML, protein_ids, peptide_ids)
-    # Fail loudly if any peptide identification lacks the id_merge_index meta
-    # value. Without it, no peptide could be assigned to any input mzML file and
-    # only empty tables would be written. id_merge_index is written by OpenMS
-    # IDMerger when 'annotate_file_origin' is enabled. A partially annotated
-    # idXML (e.g. IDMerger -add_to without annotate_file_origin) would silently
-    # skip the unannotated identifications, so all of them must carry the value.
-    if not all(peptide_id.metaValueExists("id_merge_index") for peptide_id in peptide_ids):
-        print(
-            "Error: no peptide identification carries the 'id_merge_index' meta value."
-            " The idXML must be created by OpenMS IDMerger with 'annotate_file_origin'"
-            " enabled, otherwise the peptide identifications cannot be assigned to the"
-            " input mzML files.",
-            file=sys.stderr,
+    # id_merge_index refers to the spectra_data list of a single merged run.
+    # The default IDMerger mode only annotates file_origin, so both options
+    # below are needed to create the mapping used here.
+    merge_help = (
+        "Create the idXML with OpenMS IDMerger with 'merge_proteins_add_PSMs'"
+        " and 'annotate_file_origin' enabled."
+    )
+    if len(protein_ids) != 1:
+        parser.error("The idXML must contain exactly one merged identification run. " + merge_help)
+    if not protein_ids[0].metaValueExists("spectra_data"):
+        parser.error("The merged identification run is missing 'spectra_data'. " + merge_help)
+    filenames = [filename.decode("utf-8") for filename in protein_ids[0].getMetaValue("spectra_data")]
+    if len(filenames) != len(args.input):
+        parser.error(
+            f"The idXML references {len(filenames)} spectra data file(s), but"
+            f" {len(args.input)} mzML file(s) were provided. Provide all referenced"
+            " mzML files in the order recorded in 'spectra_data'."
         )
-        sys.exit(1)
-    # Get the list of mzML files that have been merged together by IDmerger previously
-    filenames = None
-    if protein_ids[0].metaValueExists("spectra_data"):
-        filenames = [filename.decode("utf-8") for filename in protein_ids[0].getMetaValue("spectra_data")]
-        if len(filenames) != len(args.input):
-            print(
-                f"Warning: the idXML references {len(filenames)} spectra data file(s), but"
-                f" {len(args.input)} mzML file(s) were provided. Peptide identifications are"
-                " matched to the mzML files by their position (id_merge_index); make sure the"
-                " mzML files are given in the same order as they were merged by IDMerger.",
-                file=sys.stderr,
+    for peptide_id in peptide_ids:
+        if not peptide_id.metaValueExists("id_merge_index"):
+            parser.error("A peptide identification is missing 'id_merge_index'. " + merge_help)
+        file_index = peptide_id.getMetaValue("id_merge_index")
+        if not isinstance(file_index, int) or not 0 <= file_index < len(filenames):
+            parser.error(
+                f"Invalid 'id_merge_index' {file_index!r}: expected an integer from"
+                f" 0 to {len(filenames) - 1} indexing the merged 'spectra_data' list."
             )
     # Define empty lists that collect all the necessary information, which is comprised in DataFrames
     ions = []
@@ -250,7 +259,7 @@ def __main__():
         # Report the original file name recorded in the idXML (resolved via
         # id_merge_index) instead of the staged input path, which is
         # environment-dependent (e.g. dataset_<uuid>.dat in Galaxy)
-        filename = filenames[file_index] if filenames is not None else file
+        filename = filenames[file_index]
         spectra_filename.append(np.repeat(filename, len(flatten(spectra_mz)) - len(flatten(spectra_filename))))
 
     # Save information of matching ions
