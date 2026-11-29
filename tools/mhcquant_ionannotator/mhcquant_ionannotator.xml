@@ -1,0 +1,141 @@
+<tool id="mhcquant_ionannotator" name="mhcquant IonAnnotator" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>Annotate MS2 spectra with theoretical fragment ions of FDR-filtered peptides</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <xrefs>
+        <xref type="bio.tools">MHCquant</xref>
+    </xrefs>
+    <expand macro="requirements"/>
+    <required_files>
+        <include path="get_ion_annotations.py"/>
+    </required_files>
+    <version_command>echo @TOOL_VERSION@</version_command>
+    <command detect_errors="aggressive"><![CDATA[
+python '$__tool_directory__/get_ion_annotations.py'
+    --input
+    #for $spectrum in $spectra:
+        '$spectrum'
+    #end for
+    --filtered_idXML '$idxml'
+    --prefix 'ionannotator'
+    --precursor_charge '$precursor_charge'
+    --fragment_mass_tolerance '$fragment_mass_tolerance'
+    $use_a_ions
+    $use_c_ions
+    $use_x_ions
+    $use_z_ions
+    ]]></command>
+    <inputs>
+        <param name="spectra" argument="--input" type="data" format="mzml" multiple="true" label="Replicate mzML files of one sample" help="All mzML files of the sample, in the order recorded in the merged idXML's spectra_data list"/>
+        <param name="idxml" argument="--filtered_idXML" type="data" format="idxml" label="FDR-filtered idXML" help="Contains the final peptide identifications of the sample (one hit per peptide identification)"/>
+        <param argument="--precursor_charge" type="text" value="2:3" label="Precursor charge range" help="Minimum:maximum precursor charge, e.g. 2:3. Only the minimum of the range is used: fragment ion charges are derived from the precursor charge of each peptide hit (hit charge minus one, at least 1)">
+            <validator type="regex" message="Charge range as min:max, e.g. 2:3">^\d+:\d+$</validator>
+        </param>
+        <param argument="--fragment_mass_tolerance" type="float" value="0.02" min="0.0" label="Fragment mass tolerance (Da)" help="Tolerance used for matching theoretical and experimental fragment ions"/>
+        <param argument="--use_a_ions" type="boolean" truevalue="--use_a_ions" falsevalue="" checked="false" label="Add a-ions" help="Include a-ions in the theoretical spectrum generation"/>
+        <param argument="--use_c_ions" type="boolean" truevalue="--use_c_ions" falsevalue="" checked="false" label="Add c-ions" help="Include c-ions in the theoretical spectrum generation"/>
+        <param argument="--use_x_ions" type="boolean" truevalue="--use_x_ions" falsevalue="" checked="false" label="Add x-ions" help="Include x-ions in the theoretical spectrum generation"/>
+        <param argument="--use_z_ions" type="boolean" truevalue="--use_z_ions" falsevalue="" checked="false" label="Add z-ions" help="Include z-ions in the theoretical spectrum generation"/>
+    </inputs>
+    <outputs>
+        <data name="all_peaks" format="tabular" from_work_dir="ionannotator_all_peaks.tsv" label="${tool.name} on ${on_string}: all peaks"/>
+        <data name="matching_ions" format="tabular" from_work_dir="ionannotator_matching_ions.tsv" label="${tool.name} on ${on_string}: matching ions"/>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="2">
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
+            <param name="idxml" value="ionannotator.idxml"/>
+            <output name="all_peaks" file="all_peaks_default.tsv" compare="diff" lines_diff="2"/>
+            <!-- OpenMS theoretical masses vary at floating-point precision between runs.
+                 Match the first nine decimal places and all other columns exactly. -->
+            <output name="matching_ions" file="matching_ions_default.tsv.re" compare="re_match"/>
+        </test>
+        <test expect_num_outputs="2">
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
+            <param name="idxml" value="ionannotator.idxml"/>
+            <param name="use_x_ions" value="true"/>
+            <param name="use_z_ions" value="true"/>
+            <output name="all_peaks">
+                <assert_contents>
+                    <has_text text="Ion_ID"/>
+                    <has_text text="Is_matching_ion"/>
+                    <has_text text="STETLTKKLS"/>
+                    <has_text text="in/HepG2_rep2_small_mzML.mzML"/>
+                    <has_n_lines n="853"/>
+                </assert_contents>
+            </output>
+            <output name="matching_ions" file="matching_ions_xz.tsv.re" compare="re_match"/>
+        </test>
+        <test expect_failure="true">
+            <param name="spectra" value="ionannotator_rep1.mzml"/>
+            <param name="idxml" value="ionannotator.idxml"/>
+            <assert_stderr>
+                <has_text text="The idXML references 2 spectra data file(s), but 1 mzML file(s) were provided"/>
+            </assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
+            <param name="idxml" value="ionannotator_missing_index.idxml"/>
+            <assert_stderr>
+                <has_text text="A peptide identification is missing 'id_merge_index'"/>
+                <has_text text="'merge_proteins_add_PSMs' and 'annotate_file_origin' enabled"/>
+            </assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
+            <param name="idxml" value="ionannotator_invalid_index.idxml"/>
+            <assert_stderr>
+                <has_text text="Invalid 'id_merge_index' 2"/>
+            </assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="spectra" value="ionannotator_rep1.mzml,ionannotator_rep2.mzml"/>
+            <param name="idxml" value="ionannotator_unmerged.idxml"/>
+            <assert_stderr>
+                <has_text text="The idXML must contain exactly one merged identification run"/>
+                <has_text text="'merge_proteins_add_PSMs' and 'annotate_file_origin' enabled"/>
+            </assert_stderr>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+**What it does**
+
+Annotates DDA MS2 spectra with the theoretical fragment ions of the FDR-filtered peptide identifications, in the spirit of the `get_ion_annotations.py` helper shipped with the nf-core/mhcquant pipeline. b- and y-ions are always considered; a-, c-, x- and z-ions can be added optionally.
+
+For every peak of every MS2 spectrum referenced by the filtered idXML, the tool reports the observed m/z and intensity and whether the peak matches (within the given fragment mass tolerance) a theoretical fragment ion of the assigned peptide sequence. This aids the manual validation of peptide-spectrum matches, a common step in immunopeptidomics workflows such as MHC ligand identification.
+
+-----
+
+**Inputs**
+
+- **Replicate mzML files of one sample**: the MS2 spectra of the sample. Provide all mzML files referenced in the merged idXML's `spectra_data` list, **in that order** (peptide identifications are matched to the mzML files by their position). For separately searched replicates merged once, this is the order in which they were passed to IDMerger. Missing or extra files are rejected; the tool cannot verify that files supplied in the correct number are in the correct order.
+- **FDR-filtered idXML**: the final peptide identifications of the sample, e.g. the output of OpenMS IDFilter at the desired peptide-level FDR. Each peptide identification must contain a single peptide hit. Create the merged idXML with OpenMS IDMerger with **both `merge_proteins_add_PSMs` and `annotate_file_origin` enabled**. This produces a single identification run with a combined `spectra_data` list and an `id_merge_index` on each peptide identification. Enabling `annotate_file_origin` alone only writes `file_origin` and is insufficient. Preserve this metadata during FDR filtering.
+
+-----
+
+**Outputs**
+
+- **Matching ions** (`*_matching_ions.tsv`): all observed peaks that match a theoretical fragment ion of the peptide (peptide sequence, ion name, ion charge, theoretical and experimental m/z, intensity, and the corresponding peak ID in the all peaks table). Only reported when at least two matching ions were found for a spectrum.
+- **All peaks** (`*_all_peaks.tsv`): all peaks of the referenced MS2 spectra with their peptide assignment, m/z, intensity, whether they are a matching ion, the spectrum native ID, and the name of their source mzML file as recorded in the idXML.
+
+-----
+
+**Options**
+
+- **Precursor charge range**: minimum:maximum precursor charge, e.g. `2:3`. Only the minimum of the range is used; the fragment ion charges are derived from the precursor charge stored in the idXML (hit charge minus one, at least 1).
+- **Fragment mass tolerance (Da)**: absolute tolerance for matching theoretical and experimental fragment ions (default 0.02 Da).
+- **Add a-, c-, x-, z-ions**: extend the theoretical spectrum beyond the default b/y series.
+
+-----
+
+**Credits**
+
+This tool wraps `get_ion_annotations.py`, written by Jonas Scheid (MIT license) for the nf-core/mhcquant pipeline: https://github.com/nf-core/mhcquant
+
+If you use this tool in your research, please cite MHCquant:
+
+- MHCquant2 refines immunopeptidomics tumor antigen discovery. Genome Biology 26:290 (2025). doi: `10.1186/s13059-025-03763-8`
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
