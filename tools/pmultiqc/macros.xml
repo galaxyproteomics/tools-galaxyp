@@ -17,55 +17,53 @@
             <citation type="doi">10.1016/j.mcpro.2026.101530</citation>
         </citations>
     </xml>
-    <!-- The pmultiqc modules match their input files by name (e.g. 'parameters.txt',
-         '*.mzTab', '*.mzid', '*.psm.parquet'), so inputs are staged into $software_dir
-         under the name the module expects, not under the dataset's name.
-         $software_cond is a dict in the Cheetah namespace, so the calling command
-         token sets $val = $software_cond.<param>; $mod_name, $ln_check/$ln_pattern
-         ($ln_check: '', 'content' or 'suffix') and, for @LN_NUMBERED@, $ln_target
-         must also be set by the calling command token. -->
-    <!-- Stage the files of $val under their sanitized element identifier (the dataset
-         name; the basename of the unique file path is a random uuid, unusable as a
-         name), so the module's name globs (e.g. '*.mzTab') still match; duplicate
-         identifiers get a numeric suffix. $ln_check: '' (no check), 'content' (each
-         file must contain $ln_pattern) or 'suffix' (each name must end in
-         $ln_pattern). -->
-    <token name="@LN_GLOB@"><![CDATA[
+    <!-- Stage the files of $val by their sanitized $file.element_identifier (the dataset
+         name; the basename of the unique file path is a random uuid, unusable as a name),
+         while guaranteeing the name ends with one of $ln_suffixes (the literal suffix the
+         module's name glob matches, e.g. '*.mzTab' -> '.mzTab', '*.psm.parquet' ->
+         '.psm.parquet'): the case of a matching suffix is normalized, a missing suffix is
+         appended, and duplicate names get a numeric marker inserted before the suffix, so
+         the name always matches the module's glob. With several allowed suffixes a
+         non-matching name dies instead of guessing. The calling command token sets $val,
+         $mod_name, $ln_suffixes and, for a 'content' check, $ln_check/$ln_pattern. -->
+    <token name="@LN_SUFFIX@"><![CDATA[
 #if $val:
     #set $at_least_one_input=True
-    #set file_paths = []
+    #set $file_paths = []
     #for $file in $val:
         #set $base = re.sub('[^\\s\\w\\-.]', '_', str($file.element_identifier))
-#if $base in $file_paths:
-            #set $base += '_' + str(len($file_paths))
-#end if
-            #set $file_paths += [$base]
+        #set $suffix = ''
+        #for $s in $ln_suffixes:
+            #if $suffix == '' and $base.lower().endswith($s.lower()):
+                #set $suffix = $s
+            #end if
+        #end for
+        #if $suffix == '':
+            #if len($ln_suffixes) == 1:
+                #set $suffix = $ln_suffixes[0]
+                #set $stem = $base
+            #else:
+                #set $sufs = ''
+                #for $s in $ln_suffixes:
+                    #set $sufs += '*' + $s + ', '
+                #end for
+                #set $sufs = $sufs[0:len($sufs)-2]
+                die "Module '$mod_name': file '$base' must match one of: $sufs"
+            #end if
+        #else:
+            #set $stem = $base[:-len($suffix)]
+        #end if
+        #set $name = $stem + $suffix
+        #set $n = 0
+        #while $name in $file_paths:
+            #set $n += 1
+            #set $name = $stem + '_' + str($n) + $suffix
+        #end while
+        #set $file_paths += [$name]
 #if $ln_check == 'content':
-            grep -qF '$ln_pattern' '$file' || die "Module '$mod_name': '$ln_pattern' not found in the file '$base'" &&
-#elif $ln_check == 'suffix':
-            case "$base" in
-                *$ln_pattern)
-                    ;;
-                *)
-                    die "Module '$mod_name': expected a file ending in '$ln_pattern', got '$base'"
-                    ;;
-            esac &&
+            grep -qF '$ln_pattern' '$file' || die "Module '$mod_name': '$ln_pattern' not found in the file '$name'" &&
 #end if
-            ln -s '$file' '$software_dir/$base' &&
-    #end for
-#end if
-    ]]></token>
-    <!-- Stage the files of $val as '$software_dir/1.<target>', '2.<target>', ... :
-         for name globs with a two-part suffix (QPX '*.psm.parquet') where a dedup
-         suffix cannot be inserted before the matching part. -->
-    <token name="@LN_NUMBERED@"><![CDATA[
-#if $val:
-    #set $at_least_one_input=True
-    #set $i = 0
-    #for $file in $val:
-        #set $i += 1
-        #set $target = $software_dir + '/' + str($i) + '.' + $ln_target
-        ln -s '$file' '$target' &&
+            ln -s '$file' '$software_dir/$name' &&
     #end for
 #end if
     ]]></token>
