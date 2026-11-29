@@ -15,13 +15,19 @@
     <required_files>
         <include path="check_spectrum_names.py"/>
         <include path="resolve_psm_type.py"/>
+        <include path="stage_spectra.py"/>
     </required_files>
     <version_command>python -c "from importlib.metadata import version; print(version('ms2rescore'))"</version_command>
     <command detect_errors="exit_code"><![CDATA[
 export OMP_NUM_THREADS="\${GALAXY_SLOTS:-1}" OPENBLAS_NUM_THREADS="\${GALAXY_SLOTS:-1}" MKL_NUM_THREADS="\${GALAXY_SLOTS:-1}" XDG_CACHE_HOME="\$PWD/.cache" &&
 mkdir -p models spectra &&
+#if $model_source.mode == 'installed'
+    cp -aL --reflink=auto '$model_source.bundle.fields.path/.' models/ &&
+#end if
 #if $spectra.mode == 'single'
     ln -s '$spectra.spectrum' 'spectra/input.$spectra.spectrum.ext' &&
+#elif $spectra.mode == 'collection'
+    python '$__tool_directory__/stage_spectra.py' '$spectrum_collection' &&
 #elif $spectra.mode == 'multiple'
     python '$__tool_directory__/check_spectrum_names.py' '$spectrum_names' &&
     #for $item in $spectra.runs
@@ -54,6 +60,14 @@ ms2rescore
 #end if
 $json.dumps({'extensions': $psm_extensions, 'type': str($psm_file_type)})
         ]]></configfile>
+        <configfile name="spectrum_collection"><![CDATA[
+#import json
+#if $spectra.mode == 'collection'
+$json.dumps([{'name': str($item.element_identifier), 'path': str($item), 'extension': str($item.ext)} for $item in $spectra.collection])
+#else
+[]
+#end if
+        ]]></configfile>
         <configfile name="spectrum_names"><![CDATA[
 #import json
 #if $spectra.mode == 'multiple'
@@ -74,7 +88,7 @@ $json.dumps([str($item.run_name) for $item in $spectra.runs])
 #set $settings = {'feature_generators': $generators, 'rescoring': {'train_fdr': float($rescoring.train_fdr), 'model': str($rescoring.model)}, 'max_psm_rank_input': int($advanced.max_psm_rank_input), 'max_psm_rank_output': 1, 'report_fdr': float($advanced.report_fdr), 'write_report': bool($write_report), 'write_flashlfq': bool($write_flashlfq), 'rename_to_usi': bool($advanced.rename_to_usi), 'fragmentation_model': str($prediction.fragmentation_model), 'tolerance_value': float($prediction.tolerance_value), 'tolerance_mode': str($prediction.tolerance_mode)}
 #if $spectra.mode == 'single'
     #silent $settings.update({'spectrum_path': 'spectra/input.' + str($spectra.spectrum.ext)})
-#elif $spectra.mode == 'multiple'
+#elif $spectra.mode in ['multiple', 'collection']
     #silent $settings.update({'spectrum_path': 'spectra'})
 #end if
 #for $key in ['id_decoy_pattern', 'psm_id_pattern', 'spectrum_id_pattern']
@@ -127,11 +141,15 @@ $json.dumps({'ms2rescore': $settings})
         <conditional name="spectra">
             <param name="mode" type="select" label="Spectrum input">
                 <option value="single">Single spectrum file</option>
-                <option value="multiple">Multiple spectrum files, matched by run name</option>
+                <option value="collection">Spectrum collection, matched by element identifier</option>
+                <option value="multiple">Multiple spectrum files, with manual run names</option>
                 <option value="none">No spectrum file (only features already available from the PSMs)</option>
             </param>
             <when value="single">
                 <param name="spectrum" type="data" format="mgf,mzml" label="Spectrum file" help="Spectra for a single MS run. Spectrum identifiers must match the identification file."/>
+            </when>
+            <when value="collection">
+                <param name="collection" type="data_collection" collection_type="list" format="mgf,mzml" label="Spectrum collection" help="Collection identifiers must match PSM run names and cannot be prefixes of one another."/>
             </when>
             <when value="multiple">
                 <repeat name="runs" title="MS run" min="1">
@@ -149,6 +167,18 @@ $json.dumps({'ms2rescore': $settings})
             <option value="deeplc" selected="true">DeepLC predicted retention times</option>
             <option value="ms2" selected="true">MS2 spectrum annotation features</option>
         </param>
+        <conditional name="model_source">
+            <param name="mode" type="select" label="MS2PIP model source">
+                <option value="download">Download models when needed</option>
+                <option value="installed">Use an administrator-installed model bundle</option>
+            </param>
+            <when value="download"/>
+            <when value="installed">
+                <param name="bundle" type="select" label="Installed MS2PIP model bundle" help="The bundle must contain the model files for the selected MS2PIP model. Missing files may still be downloaded.">
+                    <options from_data_table="ms2pip_models"/>
+                </param>
+            </when>
+        </conditional>
         <section name="prediction" title="Feature generation settings" expanded="false">
             <param name="ms2pip_model" type="select" label="MS2PIP fragmentation intensity model">
                 <option value="HCD">HCD</option>
@@ -291,6 +321,18 @@ $json.dumps({'ms2rescore': $settings})
             <output name="psms"><assert_contents><has_text text="rescoring:hyperscore"/><has_text text="qExactive01819"/><has_n_lines n="555"/></assert_contents></output>
             <output_collection name="identifications" type="list" count="4"/>
         </test>
+        <test expect_num_outputs="6">
+            <conditional name="psm_input"><param name="mode" value="multiple"/><param name="psm_files" value="sage-part1.tsv,sage-part2.tsv"/></conditional>
+            <param name="psm_file_type" value="sage"/>
+            <conditional name="spectra">
+                <param name="mode" value="collection"/>
+                <param name="collection"><collection type="list"><element name="qExactive01819" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML" ftype="mzml"/></collection></param>
+            </conditional>
+            <param name="feature_generators" value="basic,ms2"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="qExactive01819"/><has_n_lines n="555"/></assert_contents></output>
+        </test>
         <test expect_num_outputs="7">
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <param name="psm_file_type" value="sage"/>
@@ -315,6 +357,16 @@ $json.dumps({'ms2rescore': $settings})
             <param name="write_report" value="false"/>
             <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><has_text text="WGDIEFPPPFGR/2"/><has_n_lines n="555"/></assert_contents></output>
             <output name="configuration"><assert_contents><has_json_property_with_value property="score_column" value="&quot;PSMScore&quot;"/></assert_contents></output>
+        </test>
+        <test expect_num_outputs="6">
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <param name="psm_file_type" value="sage"/>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <conditional name="model_source"><param name="mode" value="installed"/><param name="bundle" value="fixture"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><has_n_lines n="555"/></assert_contents></output>
         </test>
         <test expect_failure="true">
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
@@ -351,7 +403,8 @@ For independent runs, choose a single identification file and map matching PSM a
 spectrum collections together in Galaxy; each pair is rescored separately.
 
 Provide the corresponding MGF or mzML spectra when using MS2PIP or MS2 spectrum features.
-For multiple spectrum files, supply every run in the PSMs and enter its exact run name, without
+For jointly rescored runs, provide a spectrum collection with identifiers matching the
+PSM run names, or supply every run manually. For manual inputs, enter the exact run name, without
 file extensions. Run names must be unique and must not be prefixes of one another
 (for example, ``run1`` and ``run10``), because the upstream file lookup uses prefix
 matching. Ambiguous names are rejected before rescoring. Use the identifier regular
@@ -363,7 +416,11 @@ PSM file (for example, basic features only).
 
 Prediction models can be downloaded by the upstream libraries when first needed, so
 prediction can require an internet connection. MS2PIP models are cached in the job
-directory. Select a model appropriate for the fragmentation method and labeling chemistry.
+directory. Administrators can register a pre-downloaded MS2PIP model directory in the
+``ms2pip_models`` Galaxy data table. Its files are copied into the job directory so
+jobs do not modify shared models; missing or invalid files may still be downloaded.
+This table does not provide DeepLC models. Select a model appropriate for the
+fragmentation method and labeling chemistry.
 Modification mappings translate search-engine labels to ProForma modifications;
 fixed modifications add modifications omitted from the identification file.
 
