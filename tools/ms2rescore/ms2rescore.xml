@@ -11,6 +11,7 @@
     </requirements>
     <required_files>
         <include path="check_spectrum_names.py"/>
+        <include path="resolve_psm_type.py"/>
     </required_files>
     <version_command>python -c "from importlib.metadata import version; print(version('ms2rescore'))"</version_command>
     <command detect_errors="exit_code"><![CDATA[
@@ -24,18 +25,32 @@ mkdir -p models spectra &&
         ln -s '$item.spectrum' 'spectra/$item.run_name.$item.spectrum.ext' &&
     #end for
 #end if
+psm_type=\$(python '$__tool_directory__/resolve_psm_type.py' '$psm_metadata') &&
 ms2rescore
     --config-file ms2rescore.json
     --psm-file
-    #for $psm_file in $psm_files
-        '$psm_file'
-    #end for
-    --psm-file-type '$psm_file_type'
+    #if $psm_input.mode == 'single'
+        '$psm_input.psm_file'
+    #else
+        #for $psm_file in $psm_input.psm_files
+            '$psm_file'
+        #end for
+    #end if
+    --psm-file-type "\$psm_type"
     --output-path result
     --processes "\${GALAXY_SLOTS:-1}"
     --disable-update-check
     ]]></command>
     <configfiles>
+        <configfile name="psm_metadata"><![CDATA[
+#import json
+#if $psm_input.mode == 'single'
+#set $psm_extensions = [str($psm_input.psm_file.ext)]
+#else
+#set $psm_extensions = [str($item.ext) for $item in $psm_input.psm_files]
+#end if
+$json.dumps({'extensions': $psm_extensions, 'type': str($psm_file_type)})
+        ]]></configfile>
         <configfile name="spectrum_names"><![CDATA[
 #import json
 #if $spectra.mode == 'multiple'
@@ -78,8 +93,20 @@ $json.dumps({'ms2rescore': $settings})
         ]]></configfile>
     </configfiles>
     <inputs>
-        <param name="psm_files" argument="--psm-file" type="data" format="tabular,mzid,pepxml,tandem,idxml" multiple="true" label="Peptide-spectrum matches" help="Include all target and decoy matches without FDR filtering. Multiple files should generally only be combined for LC-fractionated runs."/>
-        <param argument="--psm-file-type" type="select" label="Identification file format">
+        <conditional name="psm_input">
+            <param name="mode" type="select" label="Identification input">
+                <option value="single">Single identification file (supports collection mapping)</option>
+                <option value="multiple">Combine multiple identification files</option>
+            </param>
+            <when value="single">
+                <param name="psm_file" argument="--psm-file" type="data" format="tabular,mzid,pepxml,tandem,idxml" label="Peptide-spectrum matches" help="Include all target and decoy matches without FDR filtering."/>
+            </when>
+            <when value="multiple">
+                <param name="psm_files" argument="--psm-file" type="data" format="tabular,mzid,pepxml,tandem,idxml" multiple="true" label="Peptide-spectrum matches" help="Combine files of the same format, generally only for LC-fractionated runs."/>
+            </when>
+        </conditional>
+        <param argument="--psm-file-type" type="select" label="Identification file format" help="Automatic detection supports mzIdentML, pepXML, X!Tandem XML and idXML. Select the format explicitly for tabular files.">
+            <option value="auto">Detect from Galaxy datatype</option>
             <option value="tsv">PSM-utils / MS2Rescore TSV</option>
             <option value="percolator">Percolator PIN</option>
             <option value="mzid">mzIdentML</option>
@@ -195,9 +222,21 @@ $json.dumps({'ms2rescore': $settings})
             <filter>write_flashlfq</filter>
         </data>
     </outputs>
+    <!-- Test data: CompOmics (2024), Example input files for MS2Rescore v0.1,
+         https://doi.org/10.5281/zenodo.10561462, licensed CC BY 4.0:
+         https://creativecommons.org/licenses/by/4.0/.
+         sage.tsv retains every tenth record from search/sage/results.sage.tsv;
+         sage-part1/2.tsv split those 554 records into disjoint halves.
+         qExactive01819.mzML retains their original spectra and binary arrays,
+         with updated indices/count and the outer indexedmzML wrapper removed.
+         It is not kept in test-data because of its size; the tests fetch it from
+         https://doi.org/10.5281/zenodo.24635618 (md5 38d4ee96deb76f6cb996163b2f6a06cc),
+         also licensed CC BY 4.0.
+         sage.pin converts the same PSMs to PIN without changing their values.
+    -->
     <tests>
         <test expect_num_outputs="8">
-            <param name="psm_files" value="sage.tsv"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <param name="psm_file_type" value="sage"/>
             <conditional name="spectra"><param name="mode" value="none"/></conditional>
             <param name="feature_generators" value="basic"/>
@@ -222,7 +261,7 @@ $json.dumps({'ms2rescore': $settings})
             <output name="flashlfq"><assert_contents><has_text text="Full Sequence"/><has_text text="WGDIEFPPPFGR"/><has_n_lines n="333"/><not_has_text text="_REVERSED"/></assert_contents></output>
         </test>
         <test expect_num_outputs="6">
-            <param name="psm_files" value="sage.tsv"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <param name="psm_file_type" value="sage"/>
             <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
             <param name="feature_generators" value="basic,ms2"/>
@@ -233,7 +272,7 @@ $json.dumps({'ms2rescore': $settings})
             <output name="configuration"><assert_contents><has_text text="&quot;model&quot;: &quot;lda&quot;"/><has_text text="&quot;write_report&quot;: false"/></assert_contents></output>
         </test>
         <test expect_num_outputs="6">
-            <param name="psm_files" value="sage-part1.tsv,sage-part2.tsv"/>
+            <conditional name="psm_input"><param name="mode" value="multiple"/><param name="psm_files" value="sage-part1.tsv,sage-part2.tsv"/></conditional>
             <param name="psm_file_type" value="sage"/>
             <conditional name="spectra">
                 <param name="mode" value="multiple"/>
@@ -250,7 +289,7 @@ $json.dumps({'ms2rescore': $settings})
             <output_collection name="identifications" type="list" count="4"/>
         </test>
         <test expect_num_outputs="7">
-            <param name="psm_files" value="sage.tsv"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <param name="psm_file_type" value="sage"/>
             <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
             <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
@@ -260,7 +299,7 @@ $json.dumps({'ms2rescore': $settings})
             <output name="report"><assert_contents><has_text text="&lt;html"/></assert_contents></output>
         </test>
         <test expect_num_outputs="6">
-            <param name="psm_files" value="sage.pin" ftype="tabular"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.pin" ftype="tabular"/></conditional>
             <param name="psm_file_type" value="percolator"/>
             <section name="pin_reader">
                 <param name="score_column" value="PSMScore"/>
@@ -275,7 +314,13 @@ $json.dumps({'ms2rescore': $settings})
             <output name="configuration"><assert_contents><has_json_property_with_value property="score_column" value="&quot;PSMScore&quot;"/></assert_contents></output>
         </test>
         <test expect_failure="true">
-            <param name="psm_files" value="sage.tsv"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <param name="psm_file_type" value="auto"/>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <assert_stderr><has_text text="Cannot infer the identification format"/></assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <param name="psm_file_type" value="sage"/>
             <conditional name="spectra">
                 <param name="mode" value="multiple"/>
@@ -292,11 +337,15 @@ Ristretto then rescores the matches and estimates false discovery rates using ta
 and decoys.
 
 Provide **all target and decoy PSMs without FDR filtering** from a search performed with
-target-decoy competition. Choose the identification format explicitly. The TSV format
+target-decoy competition. Galaxy can infer the identification format from mzIdentML,
+pepXML, X!Tandem XML and idXML datatypes. Choose the format explicitly for tabular
+inputs. The TSV format
 is the PSM-utils/MS2Rescore format, not an arbitrary table. PIN files may also contain
 existing rescoring features; specify their search score column in the PIN reader settings
 unless it is named ``score``. Multiple identification files should generally only be
 combined for LC-fractionated runs, because merging unrelated runs can affect FDR control.
+For independent runs, choose a single identification file and map matching PSM and
+spectrum collections together in Galaxy; each pair is rescored separately.
 
 Provide the corresponding MGF or mzML spectra when using MS2PIP or MS2 spectrum features.
 For multiple spectrum files, supply every run in the PSMs and enter its exact run name, without
