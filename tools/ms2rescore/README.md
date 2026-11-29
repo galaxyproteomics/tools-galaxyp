@@ -10,8 +10,7 @@ by tabs):
 
 ```text
 ms2pip-4.0.2-hcd-1	MS2PIP HCD bundle	1	/srv/galaxy/models/ms2pip-4.0.2-hcd-1
-``` The directory must be readable on the job worker and
-inside the container. All files should be directly in that directory.
+```
 
 Populate the directory using the same MS2PIP dependency as the installed
 MS2Rescore environment. For example, inside that environment:
