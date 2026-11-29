@@ -1,4 +1,4 @@
-<tool id="qpx_query_sql" name="qpx query sql" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="23.2">
+<tool id="qpx_query_sql" name="qpx query sql" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
     <description>run an SQL query against a QPX dataset</description>
     <macros>
         <import>macros.xml</import>
@@ -13,42 +13,54 @@ qpxc query sql
     --sql "\$(cat '$query')"
     --output-format $output_format
     --output 'results.$output_format'
-#if str($structures).strip() != ''
+    --duckdb-threads \${GALAXY_SLOTS:-1}
+#if $structures:
     --structures '$structures'
-#end if
-#if str($duckdb_threads).strip() != ''
-    --duckdb-threads $duckdb_threads
 #end if
     > log.txt 2>&1 ;
 cat log.txt ;
 cp 'results.$output_format' results.dat
-    ]]></command>
+]]></command>
     <configfiles>
-        <configfile name="query"><![CDATA[$sql]]></configfile>
+        <configfile name="query"><![CDATA[
+$sql
+]]></configfile>
+        <configfile name="dataset_map"><![CDATA[
+#for $f in $input_dataset
+$f	$f.element_identifier
+#end for
+]]></configfile>
     </configfiles>
     <inputs>
         <expand macro="dataset_input"/>
         <param name="sql" type="text" area="true" size="8x40" value="SELECT * FROM feature LIMIT 10"
             label="SQL query"
             help="The data structures of the dataset are available as tables with the structure names
-                (psm, feature, pg, mz, sample, run, ...) as table names. The query is passed to qpxc
-                as a file, i.e. quoted literals and multi-line queries can be used."/>
+                (psm, feature, pg, mz, sample, run, ...) as table names. Any DuckDB SQL statement is
+                allowed: the query is not put on the command line but passed to qpxc as a file, i.e.
+                quoted literals, comments and multi-line queries can be used."/>
         <param argument="--output-format" type="select" label="Output format">
             <option value="csv" selected="true">CSV</option>
             <option value="tsv">TSV</option>
             <option value="json">JSON</option>
             <option value="parquet">Parquet</option>
         </param>
-        <param argument="--structures" type="text" value="" label="Data structures to load" optional="true"
-            help="Comma separated list of the data structures that are loaded (default: all structures
-                found in the dataset)">
-            <sanitizer>
-                <valid initial="string.ascii_letters">
-                    <add value=","/>
-                </valid>
-            </sanitizer>
+        <param argument="--structures" type="select" multiple="true" optional="true" label="Data structures to load"
+            help="By default all structures found in the dataset are loaded">
+            <option value="psm">psm</option>
+            <option value="feature">feature</option>
+            <option value="pg">pg</option>
+            <option value="mz">mz</option>
+            <option value="sample">sample</option>
+            <option value="run">run</option>
+            <option value="dataset">dataset</option>
+            <option value="ontology">ontology</option>
+            <option value="provenance">provenance</option>
+            <option value="pepmap">pepmap</option>
+            <option value="site">site</option>
+            <option value="proteoform">proteoform</option>
+            <option value="xic">xic</option>
         </param>
-        <param argument="--duckdb-threads" type="integer" value="" min="1" optional="true" label="DuckDB thread count"/>
     </inputs>
     <outputs>
         <data name="results" format="csv" from_work_dir="results.dat" label="${tool.name} on ${on_string}: query result">
@@ -99,23 +111,29 @@ cp 'results.$output_format' results.dat
         </test>
     </tests>
     <help><![CDATA[
-        Runs an arbitrary **SQL** query against a **QPX** dataset (`Quantitative Proteomics
-        EXchange`_). The query is executed with DuckDB: all (or the selected) data structures of
-        the dataset are registered as tables whose names are the names of the data structures
-        (``psm``, ``feature``, ``pg``, ``mz``, ``sample``, ``run``, ...).
+Runs an arbitrary **SQL** query against a **QPX** dataset ([Quantitative Proteomics
+EXchange](https://github.com/bigbio/qpx)). The query is executed with DuckDB: all (or the
+selected) data structures of the dataset are registered as tables whose names are the names
+of the data structures (`psm`, `feature`, `pg`, `mz`, `sample`, `run`, ...).
 
-        For example, the number of features per run is obtained with::
+For example, the number of features per run is obtained with:
 
-            SELECT run_file_name, COUNT(*) AS n FROM feature GROUP BY 1
+```sql
+SELECT run_file_name, COUNT(*) AS n FROM feature GROUP BY 1
+```
 
-        and features can be joined with the run metadata with::
+and features can be joined with the run metadata with:
 
-            SELECT f.sequence, r.run_file_name FROM feature f JOIN run r USING (run_file_name)
+```sql
+SELECT f.sequence, r.run_file_name FROM feature f JOIN run r USING (run_file_name)
+```
 
-        The dataset is expected as a collection of the Parquet files of the dataset, i.e. the
-        output of the conversion tools of this suite.
+The full SQL dialect of DuckDB is available. The query is written to a file and read by qpxc,
+i.e. it is never interpreted by the shell and single quotes, double quotes and comments can be
+used as usual.
 
-        .. _Quantitative Proteomics EXchange: https://github.com/bigbio/qpx
-    ]]></help>
+The dataset is expected as a collection of the Parquet files of the dataset, i.e. the output
+of the conversion tools of this suite.
+]]></help>
     <expand macro="citations"/>
 </tool>
