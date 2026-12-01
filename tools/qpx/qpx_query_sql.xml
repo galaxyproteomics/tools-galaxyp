@@ -7,24 +7,10 @@
     <expand macro="requirements"/>
     <expand macro="creator"/>
     <command detect_errors="exit_code"><![CDATA[
-@STAGE_DATASET@
-qpxc query sql
-    --dataset-path qpx_dataset
-    --sql "\$(cat '$query')"
-    --output-format '$output_format'
-    --output 'results.$output_format'
-    --duckdb-threads "\${GALAXY_SLOTS:-1}"
-#if $structures:
-    --structures '$structures'
-#end if
-    > log.txt 2>&1 ;
-cat log.txt ;
-mv 'results.$output_format' results.dat
+python '$__tool_directory__/qpx_query_sql.py' '$inputs_json'
 ]]></command>
     <configfiles>
-        <configfile name="query"><![CDATA[
-$sql
-]]></configfile>
+        <inputs name="inputs_json" filename="inputs.json" data_style="staging_path_and_source_path"/>
     </configfiles>
     <inputs>
         <expand macro="dataset_input"/>
@@ -32,8 +18,12 @@ $sql
             label="SQL query"
             help="The data structures of the dataset are available as tables with the structure names
                 (psm, feature, pg, mz, sample, run, ...) as table names. Any DuckDB SQL statement is
-                allowed: the query is not put on the command line but passed to qpxc as a file, i.e.
-                quoted literals, comments and multi-line queries can be used."/>
+                allowed, i.e. quoted literals, comments and multi-line queries can be used. The
+                query is not parsed by a shell.">
+            <!-- no sanitizing: Galaxy would replace quotes, semicolons and line breaks,
+                 which are essential for SQL -->
+            <sanitizer sanitize="false"/>
+        </param>
         <param argument="--output-format" type="select" label="Output format">
             <option value="csv" selected="true">CSV</option>
             <option value="tsv">TSV</option>
@@ -103,6 +93,23 @@ $sql
                 </assert_contents>
             </output>
         </test>
+        <test expect_num_outputs="1">
+            <param name="input_dataset">
+                <collection type="list">
+                    <element name="d.dataset.parquet" value="d.dataset.parquet" ftype="parquet"/>
+                    <element name="d.feature.parquet" value="d.feature.parquet" ftype="parquet"/>
+                    <element name="d.run.parquet" value="d.run.parquet" ftype="parquet"/>
+                </collection>
+            </param>
+            <param name="sql" value="SELECT 'a;b' AS quoted, '$(touch PWNED)' AS meta&#10;-- trailing comment"/>
+            <param name="output_format" value="csv"/>
+            <output name="results">
+                <assert_contents>
+                    <has_text text="a;b"/>
+                    <has_text text="$(touch PWNED)"/>
+                </assert_contents>
+            </output>
+        </test>
     </tests>
     <help><![CDATA[
 Runs an arbitrary **SQL** query against a **QPX** dataset ([Quantitative Proteomics
@@ -122,9 +129,9 @@ and features can be joined with the run metadata with:
 SELECT f.sequence, r.run_file_name FROM feature f JOIN run r USING (run_file_name)
 ```
 
-The full SQL dialect of DuckDB is available. The query is written to a file and read by qpxc,
-i.e. it is never interpreted by the shell and single quotes, double quotes and comments can be
-used as usual.
+The full SQL dialect of DuckDB is available. The query is passed to qpxc as a plain
+argument from a Python wrapper, i.e. it is never interpreted by a shell and single quotes,
+double quotes, semicolons and comments can be used as usual.
 
 The dataset is expected as a collection of the Parquet files of the dataset, i.e. the output
 of the conversion tools of this suite.
