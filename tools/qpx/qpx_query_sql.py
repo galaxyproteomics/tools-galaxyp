@@ -25,12 +25,21 @@ def safe_name(element_identifier):
     return re.sub(r"[^\w.\-]", "_", element_identifier)
 
 
+def dataset_file_name(element_identifier):
+    """File name of a dataset element: its (safe) identifier with the parquet suffix.
+
+    The discovered datasets of the conversion tools are named without the extension.
+    """
+    name = safe_name(element_identifier)
+    return name if name.endswith(".parquet") else f"{name}.parquet"
+
+
 def stage_dataset(elements, dataset_dir=DATASET_DIR):
     os.makedirs(dataset_dir, exist_ok=True)
     staged = set()
     for element in elements:
         # element_identifier is the path of the element within the collection
-        name = safe_name(os.path.join(*element["element_identifier"]))
+        name = dataset_file_name(os.path.join(*element["element_identifier"]))
         if name in staged:
             raise ValueError(f"two dataset elements map to the same file name: {name}")
         staged.add(name)
