@@ -27,9 +27,13 @@ def safe_name(element_identifier):
 
 def stage_dataset(elements, dataset_dir=DATASET_DIR):
     os.makedirs(dataset_dir, exist_ok=True)
+    staged = set()
     for element in elements:
         # element_identifier is the path of the element within the collection
         name = safe_name(os.path.join(*element["element_identifier"]))
+        if name in staged:
+            raise ValueError(f"two dataset elements map to the same file name: {name}")
+        staged.add(name)
         shutil.copyfile(element["source_path"], os.path.join(dataset_dir, name))
 
 
