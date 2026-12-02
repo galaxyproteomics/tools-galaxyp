@@ -1,0 +1,110 @@
+<tool id="qpx_convert_diann" name="qpx convert diann" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>convert a DIA-NN report into a QPX dataset</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="edam"/>
+    <expand macro="requirements"/>
+    <expand macro="creator"/>
+    <command detect_errors="exit_code"><![CDATA[
+## the readers detect gzip compression from the file name, but Galaxy
+## passes the datasets as dataset_<id>.dat, hence keep the extension
+ln -s '$report' 'report.${report.ext}' ;
+#if $pg_matrix_path:
+ln -s '$pg_matrix_path' 'pg_matrix.${pg_matrix_path.ext}' ;
+#end if
+qpxc convert diann
+    --report-path 'report.${report.ext}'
+    --sdrf-file '$sdrf_file'
+    --output-folder qpx_out
+    --output-prefix qpx
+    --max-cpus "\${GALAXY_SLOTS:-1}"
+#if $pg_matrix_path:
+    --pg-matrix-path 'pg_matrix.${pg_matrix_path.ext}'
+#end if
+#if str($qvalue_threshold).strip() not in ('', 'None'):
+    --qvalue-threshold '$qvalue_threshold'
+#end if
+#if str($project_accession).strip() != ''
+    --project-accession '$project_accession'
+#end if
+    $mudata
+]]></command>
+    <inputs>
+        <param argument="--report-path" name="report" type="data" format="tabular,tsv,tabular.gz" label="DIA-NN report file"
+            help="The main report written by DIA-NN, plain text or gzip compressed"/>
+        <expand macro="input_sdrf"/>
+        <param argument="--pg-matrix-path" type="data" format="tabular,tsv,tabular.gz" optional="true" label="DIA-NN protein group matrix"
+            help="The protein group matrix written by DIA-NN, plain text or gzip compressed. If given,
+                the protein group data structure is written as well."/>
+        <param argument="--qvalue-threshold" type="float" optional="true" min="0" max="1" label="Q-value threshold"
+            help="Keep only precursors with a Q-value below this threshold. By default the report is
+                converted as is, i.e. without additional filtering."/>
+        <expand macro="project_accession"/>
+        <param argument="--mudata" type="boolean" truevalue="--mudata" falsevalue="--no-mudata" checked="false"
+            label="Write the MuData (h5mu) view of the dataset"/>
+    </inputs>
+    <outputs>
+        <expand macro="dataset_output"/>
+        <data name="mudata_view" format="h5mu" from_work_dir="qpx_out/qpx.h5mu" label="${tool.name} on ${on_string}: MuData">
+            <filter>mudata</filter>
+        </data>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="1">
+            <param name="report" value="diann_report.tsv" ftype="tabular"/>
+            <param name="sdrf_file" value="PXD019909-DIA.sdrf.tsv" ftype="sdrf.tsv"/>
+            <param name="project_accession" value="PXD019909"/>
+            <output_collection name="dataset" type="list" count="6">
+                <element name="qpx.dataset" ftype="parquet"/>
+                <element name="qpx.feature" ftype="parquet"/>
+                <element name="qpx.ontology" ftype="parquet"/>
+                <element name="qpx.provenance" ftype="parquet"/>
+                <element name="qpx.run" ftype="parquet"/>
+                <element name="qpx.sample" ftype="parquet"/>
+            </output_collection>
+        </test>
+        <test expect_num_outputs="2">
+            <param name="report" value="diann_report.tsv" ftype="tabular"/>
+            <param name="sdrf_file" value="PXD019909-DIA.sdrf.tsv" ftype="sdrf.tsv"/>
+            <param name="mudata" value="true"/>
+            <output name="mudata_view" ftype="h5mu">
+                <assert_contents>
+                    <has_size min="10000"/>
+                    <has_h5_attribute key="encoding-type" value="MuData"/>
+                    <has_h5_keys keys="mod/precursors,obs,var,uns/qpx_version"/>
+                </assert_contents>
+            </output>
+            <output_collection name="dataset" type="list" count="6"/>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="report" value="diann_report.tsv.gz" ftype="tabular.gz"/>
+            <param name="sdrf_file" value="PXD019909-DIA.sdrf.tsv" ftype="sdrf.tsv"/>
+            <output_collection name="dataset" type="list" count="6">
+                <element name="qpx.dataset" ftype="parquet"/>
+                <element name="qpx.feature" ftype="parquet"/>
+                <element name="qpx.ontology" ftype="parquet"/>
+                <element name="qpx.provenance" ftype="parquet"/>
+                <element name="qpx.run" ftype="parquet"/>
+                <element name="qpx.sample" ftype="parquet"/>
+            </output_collection>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+Converts the feature level quantification of a **DIA-NN** `report.tsv` into a QPX dataset.
+
+QPX ([Quantitative Proteomics EXchange](https://github.com/bigbio/qpx)) is a Parquet based representation of quantitative
+proteomics results: every data structure (feature, psm, protein group, run, sample, ...) is
+stored in one Parquet file and the dataset metadata refers to these files by name. The
+outputs of this tool are therefore a collection of Parquet files (one element per data
+structure) that can be passed to the other tools of this suite.
+
+An **SDRF file** is required, it provides the sample and run metadata of the experiment and
+links the runs of the report to samples.
+
+Providing the **DIA-NN protein group matrix** (`report.pg_matrix.tsv`) adds the protein
+group data structure.
+
+]]></help>
+    <expand macro="citations"/>
+</tool>

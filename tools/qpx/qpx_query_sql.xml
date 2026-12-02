@@ -1,0 +1,141 @@
+<tool id="qpx_query_sql" name="qpx query sql" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>run an SQL query against a QPX dataset</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="edam"/>
+    <expand macro="requirements"/>
+    <expand macro="creator"/>
+    <command detect_errors="exit_code"><![CDATA[
+python '$__tool_directory__/qpx_query_sql.py' '$inputs_json'
+]]></command>
+    <configfiles>
+        <inputs name="inputs_json" filename="inputs.json" data_style="staging_path_and_source_path"/>
+    </configfiles>
+    <inputs>
+        <expand macro="dataset_input"/>
+        <param name="sql" type="text" area="true" size="8x40" value="SELECT * FROM feature LIMIT 10"
+            label="SQL query"
+            help="The data structures of the dataset are available as tables with the structure names
+                (psm, feature, pg, mz, sample, run, ...) as table names. Any DuckDB SQL statement is
+                allowed, i.e. quoted literals, comments and multi-line queries can be used. The
+                query is not parsed by a shell.">
+            <!-- no sanitizing: Galaxy would replace quotes, semicolons and line breaks,
+                 which are essential for SQL -->
+            <sanitizer sanitize="false"/>
+            <validator type="regex" message="The SQL query must not be empty.">(?s).*\S</validator>
+        </param>
+        <param argument="--output-format" type="select" label="Output format">
+            <option value="csv" selected="true">CSV</option>
+            <option value="tsv">TSV</option>
+            <option value="json">JSON</option>
+            <option value="parquet">Parquet</option>
+        </param>
+        <param argument="--structures" type="select" multiple="true" optional="true" label="Data structures to load"
+            help="By default all structures found in the dataset are loaded">
+            <option value="psm">psm</option>
+            <option value="feature">feature</option>
+            <option value="pg">pg</option>
+            <option value="mz">mz</option>
+            <option value="sample">sample</option>
+            <option value="run">run</option>
+            <option value="dataset">dataset</option>
+            <option value="ontology">ontology</option>
+            <option value="provenance">provenance</option>
+            <option value="pepmap">pepmap</option>
+            <option value="site">site</option>
+            <option value="proteoform">proteoform</option>
+            <option value="xic">xic</option>
+        </param>
+    </inputs>
+    <outputs>
+        <data name="results" format="csv" from_work_dir="results.dat" label="${tool.name} on ${on_string}: query result">
+            <change_format>
+                <when input="output_format" value="tsv" format="tsv"/>
+                <when input="output_format" value="json" format="json"/>
+                <when input="output_format" value="parquet" format="parquet"/>
+            </change_format>
+        </data>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="1">
+            <param name="input_dataset">
+                <collection type="list">
+                    <element name="d.dataset" value="d.dataset.parquet" ftype="parquet"/>
+                    <element name="d.feature" value="d.feature.parquet" ftype="parquet"/>
+                    <element name="d.ontology" value="d.ontology.parquet" ftype="parquet"/>
+                    <element name="d.provenance" value="d.provenance.parquet" ftype="parquet"/>
+                    <element name="d.run" value="d.run.parquet" ftype="parquet"/>
+                    <element name="d.sample" value="d.sample.parquet" ftype="parquet"/>
+                </collection>
+            </param>
+            <param name="sql" value="SELECT COUNT(*) AS n FROM feature"/>
+            <param name="output_format" value="csv"/>
+            <output name="results">
+                <assert_contents>
+                    <has_text text="n"/>
+                    <has_text text="300"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="input_dataset">
+                <collection type="list">
+                    <element name="d.dataset" value="d.dataset.parquet" ftype="parquet"/>
+                    <element name="d.feature" value="d.feature.parquet" ftype="parquet"/>
+                    <element name="d.run" value="d.run.parquet" ftype="parquet"/>
+                </collection>
+            </param>
+            <param name="sql" value="SELECT run_file_name FROM run LIMIT 3"/>
+            <param name="output_format" value="json"/>
+            <output name="results">
+                <assert_contents>
+                    <has_text text="run_file_name"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="input_dataset">
+                <collection type="list">
+                    <element name="d.dataset" value="d.dataset.parquet" ftype="parquet"/>
+                    <element name="d.feature" value="d.feature.parquet" ftype="parquet"/>
+                    <element name="d.run" value="d.run.parquet" ftype="parquet"/>
+                </collection>
+            </param>
+            <param name="sql" value="SELECT 'a;b' AS quoted, '$(touch PWNED)' AS meta&#10;-- trailing comment"/>
+            <param name="output_format" value="csv"/>
+            <output name="results">
+                <assert_contents>
+                    <has_text text="a;b"/>
+                    <has_text text="$(touch PWNED)"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+Runs an arbitrary **SQL** query against a **QPX** dataset ([Quantitative Proteomics
+EXchange](https://github.com/bigbio/qpx)). The query is executed with DuckDB: all (or the
+selected) data structures of the dataset are registered as tables whose names are the names
+of the data structures (`psm`, `feature`, `pg`, `mz`, `sample`, `run`, ...).
+
+For example, the number of features per run is obtained with:
+
+```sql
+SELECT run_file_name, COUNT(*) AS n FROM feature GROUP BY 1
+```
+
+and features can be joined with the run metadata with:
+
+```sql
+SELECT f.sequence, r.run_file_name FROM feature f JOIN run r USING (run_file_name)
+```
+
+The full SQL dialect of DuckDB is available. The query is passed to qpxc as a plain
+argument from a Python wrapper, i.e. it is never interpreted by a shell and single quotes,
+double quotes, semicolons and comments can be used as usual.
+
+The dataset is expected as a collection of the Parquet files of the dataset, i.e. the output
+of the conversion tools of this suite.
+]]></help>
+    <expand macro="citations"/>
+</tool>
