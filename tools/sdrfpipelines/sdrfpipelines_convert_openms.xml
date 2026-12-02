@@ -1,0 +1,170 @@
+<tool id="sdrfpipelines_convert_openms" name="sdrf-pipelines convert-openms" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>convert an SDRF file to an OpenMS configuration and experimental design</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="edam"/>
+    <expand macro="requirements"/>
+    <expand macro="creator"/>
+    <command detect_errors="exit_code"><![CDATA[
+parse_sdrf convert-openms
+    --sdrf '$sdrf'
+    '$output_format'
+    '$sample_column'
+#if str($extension_convert).strip() != ''
+    --extension_convert '$extension_convert'
+#end if
+#if $conditions.mode == 'split'
+    --conditionsfromcolumns '$conditions.columns'
+#end if
+]]></command>
+    <inputs>
+        <expand macro="input_sdrf"/>
+        <param name="output_format" type="select" label="Experimental design format"
+            help="The OpenMS configuration table is always written. This option only selects the
+                layout of the experimental design file: as two tables (a file table with the
+                fraction group, fraction, spectra file path and label plus a sample table with
+                the sample and MSstats columns) or as a single table that combines both.">
+            <option value="--twotables" selected="true">Two tables (file table and sample table)</option>
+            <option value="--onetable">One table (file and sample information combined)</option>
+        </param>
+        <param name="sample_column" type="select" label="Sample column"
+            help="The legacy mode adds an artificial Sample column that is not needed for
+                OpenMS 2.6 and later. Choose it if the experimental design is consumed by
+                software that still expects this column.">
+            <option value="--modern" selected="true">Modern</option>
+            <option value="--legacy">Legacy (add Sample column)</option>
+        </param>
+        <param argument="--extension_convert" type="text" value="" optional="true" label="Convert file extensions"
+            help="Comma separated old:new extension pairs, e.g. &quot;raw:mzML,.d:.mzML&quot;. The original extensions are case insensitive.">
+            <expand macro="sanitizer_extension_convert"/>
+        </param>
+        <conditional name="conditions">
+            <param name="mode" type="select" label="Conditions"
+                help="Conditions are normally derived from the factor value columns of the SDRF file">
+                <option value="auto" selected="true">Derive from the factor value columns</option>
+                <option value="split">Split the output by the values of the given columns</option>
+            </param>
+            <when value="auto"/>
+            <when value="split">
+                <param name="columns" argument="--conditionsfromcolumns" type="text" value="[factor value[condition]]" label="Columns defining the conditions"
+                    help="Comma separated SDRF column names enclosed in square brackets, e.g. &quot;[factor value[spiked compound],characteristics[organism]]&quot;. One configuration and design file is written per combination of values.">
+                    <expand macro="sanitizer_sdrf_columns"/>
+                </param>
+            </when>
+        </conditional>
+    </inputs>
+    <outputs>
+        <data name="openms_config" format="tabular" from_work_dir="openms.tsv" label="${tool.name} on ${on_string}: OpenMS configuration">
+            <filter>conditions['mode'] == 'auto'</filter>
+        </data>
+        <data name="experimental_design" format="tabular" from_work_dir="experimental_design.tsv" label="${tool.name} on ${on_string}: experimental design">
+            <filter>conditions['mode'] == 'auto'</filter>
+        </data>
+        <collection name="openms_configs" type="list" label="${tool.name} on ${on_string}: OpenMS configurations">
+            <filter>conditions['mode'] == 'split'</filter>
+            <discover_datasets pattern="openms\.tsv\.(?P&lt;designation&gt;\d+)" ext="tabular" sort_by="filename" visible="false"/>
+        </collection>
+        <collection name="experimental_designs" type="list" label="${tool.name} on ${on_string}: experimental designs">
+            <filter>conditions['mode'] == 'split'</filter>
+            <discover_datasets pattern="experimental_design\.tsv\.(?P&lt;designation&gt;\d+)" ext="tabular" sort_by="filename" visible="false"/>
+        </collection>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="2">
+            <param name="sdrf" value="PXD001819.sdrf.tsv" ftype="sdrf.tsv"/>
+            <param name="output_format" value="--twotables"/>
+            <param name="sample_column" value="--legacy"/>
+            <param name="extension_convert" value="raw:mzML,.d:.mzML"/>
+            <conditional name="conditions">
+                <param name="mode" value="auto"/>
+            </conditional>
+            <output name="openms_config">
+                <assert_contents>
+                    <has_text text="URI&#9;Filename&#9;FixedModifications&#9;VariableModifications"/>
+                    <has_text text="UPS1_12500amol_R1.raw"/>
+                    <has_n_lines n="28"/>
+                </assert_contents>
+            </output>
+            <output name="experimental_design">
+                <assert_contents>
+                    <has_text text="Fraction_Group&#9;Fraction&#9;Spectra_Filepath&#9;Label&#9;Sample"/>
+                    <has_text text="UPS1_12500amol_R1.mzML"/>
+                    <has_n_lines n="39"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="2">
+            <param name="sdrf" value="PXD001819.sdrf.tsv" ftype="sdrf.tsv"/>
+            <param name="output_format" value="--onetable"/>
+            <param name="sample_column" value="--modern"/>
+            <conditional name="conditions">
+                <param name="mode" value="auto"/>
+            </conditional>
+            <output name="openms_config">
+                <assert_contents>
+                    <has_text text="Enzyme"/>
+                    <has_n_lines n="28"/>
+                </assert_contents>
+            </output>
+            <output name="experimental_design">
+                <assert_contents>
+                    <has_text text="Fraction_Group&#9;Fraction&#9;Spectra_Filepath&#9;Label&#9;MSstats_Condition&#9;MSstats_BioReplicate"/>
+                    <has_text text="UPS1_12500amol_R1.raw"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="2">
+            <param name="sdrf" value="PXD001819.sdrf.tsv" ftype="sdrf.tsv"/>
+            <param name="output_format" value="--twotables"/>
+            <param name="sample_column" value="--legacy"/>
+            <conditional name="conditions">
+                <param name="mode" value="split"/>
+                <param name="columns" value="[factor value[spiked compound]]"/>
+            </conditional>
+            <output_collection name="openms_configs" type="list" count="9">
+                <element name="0">
+                    <assert_contents>
+                        <has_text text="FixedModifications"/>
+                        <has_n_lines n="4"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output_collection name="experimental_designs" type="list" count="9">
+                <element name="0">
+                    <assert_contents>
+                        <has_text text="Fraction_Group&#9;Fraction&#9;Spectra_Filepath&#9;Label&#9;Sample"/>
+                        <has_n_lines n="7"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+Converts an SDRF sample sheet into the OpenMS tables that describe a quantification
+experiment:
+
+* the **OpenMS configuration** table with one row per run (URI, file name,
+  modifications, tolerances, dissociation method, enzyme, ...)
+* the **experimental design** that assigns runs to samples, fractions and labels
+
+Both tables are always written. The **experimental design format** only decides whether the
+design is written as two tables (a file table and a sample table) or as a single table that
+combines the file and sample information.
+
+The **Sample column** option is `--modern` by default, which is what OpenMS 2.6 and later
+expect (and the upstream default of `parse_sdrf convert-openms`). The legacy mode adds an
+artificial `Sample` column for software that still requires it.
+
+Conditions are derived from the `factor value[...]` columns of the SDRF file. If
+**Split the output by the values of the given columns** is selected, one
+configuration/design pair is written per combination of values of the given columns
+(`--conditionsfromcolumns`), e.g. one pair per spiked-in concentration. In this mode
+both outputs are collections of tables that correspond to each other by position.
+
+The **Convert file extensions** option rewrites the file extensions of the SDRF file,
+e.g. `raw:mzML,.d:.mzML` for the case that the raw files were converted to mzML
+before the OpenMS analysis.
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
