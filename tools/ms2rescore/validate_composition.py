@@ -104,16 +104,12 @@ def parse_runs_and_retention_times(paths, filetype, reader_kwargs):
     return runs, missing
 
 
-def main():
-    with open(sys.argv[1]) as handle:
-        metadata = json.load(handle)
+def validate(metadata):
+    """Return (errors, warnings) for a parsed composition metadata dict."""
 
     from resolve_psm_type import resolve
 
-    try:
-        filetype = resolve(metadata["extensions"], metadata["type"])
-    except ValueError as error:
-        sys.exit(str(error))
+    filetype = resolve(metadata["extensions"], metadata["type"])
 
     generators = set(metadata["generators"])
     mode = metadata["spectra_mode"]
@@ -156,6 +152,16 @@ def main():
             errors.extend(coverage_errors)
             warnings.extend(coverage_warnings)
 
+    return errors, warnings
+
+
+def main():
+    with open(sys.argv[1]) as handle:
+        metadata = json.load(handle)
+    try:
+        errors, warnings = validate(metadata)
+    except ValueError as error:
+        sys.exit(str(error))
     for warning in warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
     for error in errors:

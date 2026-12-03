@@ -19,137 +19,24 @@
         <requirement type="package" version="@MS2PIP_VERSION@">ms2pip</requirement>
     </requirements>
     <required_files>
+        <include path="ms2rescore_runner.py"/>
         <include path="check_spectrum_names.py"/>
         <include path="resolve_psm_type.py"/>
         <include path="stage_spectra.py"/>
         <include path="validate_composition.py"/>
     </required_files>
     <version_command>python -c "from importlib.metadata import version; print(version('ms2rescore'))"</version_command>
-    <!-- Symlink the model bundle, do not copy it. This relies on one invariant: the
-         bundle directory holds exactly the files the data manager installed, and a
-         job never writes to it. MS2PIP repairs a model whose SHA-1 does not match the
-         digests compiled into the installed ms2pip, using
-         urlretrieve(..., os.path.join(model_dir, name)), which is open(name, 'wb') and
-         therefore follows a symlink and truncates its target. The data manager verifies
-         those same digests at install time and the bundle select only offers bundles
-         recorded for @MS2PIP_VERSION@, so that path is not reachable. A model file that
-         is missing is also harmless: the loop creates no link for it, so the repair
-         writes a real file into the job directory.
-         Copying instead would cost a full copy of the bundle per job (955 MB for
-         HCD2021) on any filesystem without reflink support.
-         The comment lives here, not in the CDATA: a '#' line inside <command> is
-         collapsed onto the previous line by Galaxy's rendering and comments out the
-         rest of the command. -->
     <command detect_errors="exit_code"><![CDATA[
 export OMP_NUM_THREADS="\${GALAXY_SLOTS:-1}" OPENBLAS_NUM_THREADS="\${GALAXY_SLOTS:-1}" MKL_NUM_THREADS="\${GALAXY_SLOTS:-1}" XDG_CACHE_HOME="\$PWD/.cache" &&
-mkdir -p models spectra &&
-for model_file in '$bundle.fields.path'/*; do
-    [ -e "\$model_file" ] || { echo "MS2PIP model bundle '$bundle.fields.path' is empty" >&2; exit 1; };
-    ln -s "\$model_file" models/ || exit 1;
-done &&
-#if $spectra.mode == 'single'
-    ln -s '$spectra.spectrum' 'spectra/input.$spectra.spectrum.ext' &&
-#elif $spectra.mode == 'collection'
-    python '$__tool_directory__/stage_spectra.py' '$spectrum_collection' &&
-#elif $spectra.mode == 'multiple'
-    python '$__tool_directory__/check_spectrum_names.py' '$spectrum_names' &&
-    #for $item in $spectra.runs
-        ln -s '$item.spectrum' 'spectra/$item.run_name.$item.spectrum.ext' &&
-    #end for
-#end if
-psm_type=\$(python '$__tool_directory__/resolve_psm_type.py' '$composition') &&
-python '$__tool_directory__/validate_composition.py' '$composition' &&
-ms2rescore
-    --config-file ms2rescore.json
-    --psm-file
-    #if $psm_input.mode == 'single'
-        '$psm_input.psm_file'
-    #else
-        #for $psm_file in $psm_input.psm_files
-            '$psm_file'
-        #end for
-    #end if
-    --psm-file-type "\$psm_type"
+python '$__tool_directory__/ms2rescore_runner.py'
+    '$inputs'
+    --bundle-path '$bundle.fields.path'
+    --model '$bundle.fields.models'
     --output-path result
     --processes "\${GALAXY_SLOTS:-1}"
-    --disable-update-check
     ]]></command>
     <configfiles>
-        <configfile name="composition"><![CDATA[
-#import json
-#if $psm_input.mode == 'single'
-#set $psm_paths = [str($psm_input.psm_file)]
-#set $psm_extensions = [str($psm_input.psm_file.ext)]
-#else
-#set $psm_paths = [str($item) for $item in $psm_input.psm_files]
-#set $psm_extensions = [str($item.ext) for $item in $psm_input.psm_files]
-#end if
-#set $staged = []
-#if $spectra.mode == 'single'
-#silent $staged.append({'name': 'input', 'extension': str($spectra.spectrum.ext)})
-#elif $spectra.mode == 'collection'
-#silent $staged.extend([{'name': str($item.element_identifier), 'extension': str($item.ext)} for $item in $spectra.collection])
-#elif $spectra.mode == 'multiple'
-#silent $staged.extend([{'name': str($item.run_name), 'extension': str($item.spectrum.ext)} for $item in $spectra.runs])
-#end if
-#set $reader_kwargs = {}
-#if $psm_type.type == 'percolator'
-#for $column in ['score_column', 'retention_time_column', 'mz_column']
-#if str($psm_type.pin_reader[$column])
-#silent $reader_kwargs.update({$column: str($psm_type.pin_reader[$column])})
-#end if
-#end for
-#end if
-$json.dumps({'psm_files': $psm_paths, 'extensions': $psm_extensions, 'type': str($psm_type.type), 'spectra_mode': str($spectra.mode), 'staged': $staged, 'generators': [str($generator) for $generator in $feature_generators], 'reader_kwargs': $reader_kwargs})
-        ]]></configfile>
-        <configfile name="spectrum_collection"><![CDATA[
-#import json
-#if $spectra.mode == 'collection'
-$json.dumps([{'name': str($item.element_identifier), 'path': str($item), 'extension': str($item.ext)} for $item in $spectra.collection])
-#else
-[]
-#end if
-        ]]></configfile>
-        <configfile name="spectrum_names"><![CDATA[
-#import json
-#if $spectra.mode == 'multiple'
-$json.dumps([str($item.run_name) for $item in $spectra.runs])
-#else
-[]
-#end if
-        ]]></configfile>
-        <configfile name="config" filename="ms2rescore.json"><![CDATA[
-#import json
-#set $generators = {str($name): {} for $name in $feature_generators}
-#if 'ms2pip' in $generators
-    #silent $generators['ms2pip'].update({'model': str($bundle.fields.models), 'model_dir': 'models'})
-#end if
-#if 'deeplc' in $generators
-    #silent $generators['deeplc'].update({'calibration_set_size': float($prediction.calibration_fraction), 'finetune': bool($prediction.finetune)})
-#end if
-#set $settings = {'feature_generators': $generators, 'rescoring': {'train_fdr': float($rescoring.train_fdr), 'model': str($rescoring.model)}, 'max_psm_rank_input': int($advanced.max_psm_rank_input), 'max_psm_rank_output': 1, 'report_fdr': float($advanced.report_fdr), 'write_report': bool($write_report), 'write_flashlfq': bool($write_flashlfq), 'rename_to_usi': bool($advanced.rename_to_usi), 'fragmentation_model': str($prediction.fragmentation_model), 'tolerance_value': float($prediction.tolerance_value), 'tolerance_mode': str($prediction.tolerance_mode)}
-#if $spectra.mode == 'single'
-    #silent $settings.update({'spectrum_path': 'spectra/input.' + str($spectra.spectrum.ext)})
-#elif $spectra.mode in ['multiple', 'collection']
-    #silent $settings.update({'spectrum_path': 'spectra'})
-#end if
-#for $key in ['id_decoy_pattern', 'psm_id_pattern', 'spectrum_id_pattern']
-    #if str($advanced[$key])
-        #silent $settings.update({$key: str($advanced[$key])})
-    #end if
-#end for
-#if $psm_type.type == 'percolator'
-    #set $reader_settings = {}
-    #for $column in ['score_column', 'retention_time_column', 'mz_column']
-        #if str($psm_type.pin_reader[$column])
-            #silent $reader_settings.update({$column: str($psm_type.pin_reader[$column])})
-        #end if
-    #end for
-    #silent $settings.update({'psm_reader_kwargs': $reader_settings})
-#end if
-#silent $settings.update({'modification_mapping': {str($item.original): str($item.replacement) for $item in $advanced.modification_mapping}, 'fixed_modifications': {str($item.modification): [str($site).strip() for $site in str($item.sites).split(',')] for $item in $advanced.fixed_modifications}})
-$json.dumps({'ms2rescore': $settings})
-        ]]></configfile>
+        <inputs name="inputs" filename="inputs.json" data_style="staging_path_and_source_path"/>
     </configfiles>
     <inputs>
         <conditional name="psm_input">
