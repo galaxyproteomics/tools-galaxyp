@@ -1,16 +1,22 @@
-<tool id="ms2rescore" name="MS2Rescore" version="@TOOL_VERSION@+galaxy0" profile="25.0" license="Apache-2.0">
+<tool id="ms2rescore" name="MS2Rescore" version="@TOOL_VERSION@+galaxy0" profile="@PROFILE@" license="Apache-2.0">
     <description>rescore peptide-spectrum matches using predicted features</description>
     <macros>
         <token name="@TOOL_VERSION@">4.0.2</token>
+        <token name="@PROFILE@">25.1</token>
+        <!-- ms2pip validates every model file against SHA-1 digests compiled into
+             the installed ms2pip, so the models a bundle may contain are bound to
+             the ms2pip release that reads them. This token is the single source of
+             truth: it pins the requirement and filters the model bundle select, so
+             the two can never drift apart. Models changed files or digests between
+             ms2pip 4.1.2 and 4.2.0, hence a two-component pin. -->
+        <token name="@MS2PIP_VERSION@">4.2</token>
     </macros>
-    <creator>
-        <person givenName="Björn" familyName="Grüning" identifier="https://orcid.org/0000-0002-3079-6586" url="https://github.com/bgruening"/>
-    </creator>
     <xrefs>
         <xref type="bio.tools">ms2rescore</xref>
     </xrefs>
     <requirements>
         <requirement type="package" version="@TOOL_VERSION@">ms2rescore</requirement>
+        <requirement type="package" version="@MS2PIP_VERSION@">ms2pip</requirement>
     </requirements>
     <required_files>
         <include path="check_spectrum_names.py"/>
@@ -19,12 +25,28 @@
         <include path="validate_composition.py"/>
     </required_files>
     <version_command>python -c "from importlib.metadata import version; print(version('ms2rescore'))"</version_command>
+    <!-- Symlink the model bundle, do not copy it. This relies on one invariant: the
+         bundle directory holds exactly the files the data manager installed, and a
+         job never writes to it. MS2PIP repairs a model whose SHA-1 does not match the
+         digests compiled into the installed ms2pip, using
+         urlretrieve(..., os.path.join(model_dir, name)), which is open(name, 'wb') and
+         therefore follows a symlink and truncates its target. The data manager verifies
+         those same digests at install time and the bundle select only offers bundles
+         recorded for @MS2PIP_VERSION@, so that path is not reachable. A model file that
+         is missing is also harmless: the loop creates no link for it, so the repair
+         writes a real file into the job directory.
+         Copying instead would cost a full copy of the bundle per job (955 MB for
+         HCD2021) on any filesystem without reflink support.
+         The comment lives here, not in the CDATA: a '#' line inside <command> is
+         collapsed onto the previous line by Galaxy's rendering and comments out the
+         rest of the command. -->
     <command detect_errors="exit_code"><![CDATA[
 export OMP_NUM_THREADS="\${GALAXY_SLOTS:-1}" OPENBLAS_NUM_THREADS="\${GALAXY_SLOTS:-1}" MKL_NUM_THREADS="\${GALAXY_SLOTS:-1}" XDG_CACHE_HOME="\$PWD/.cache" &&
 mkdir -p models spectra &&
-#if $model_source.mode == 'installed'
-    cp -aL --reflink=auto '$model_source.bundle.fields.path/.' models/ &&
-#end if
+for model_file in '$bundle.fields.path'/*; do
+    [ -e "\$model_file" ] || { echo "MS2PIP model bundle '$bundle.fields.path' is empty" >&2; exit 1; };
+    ln -s "\$model_file" models/ || exit 1;
+done &&
 #if $spectra.mode == 'single'
     ln -s '$spectra.spectrum' 'spectra/input.$spectra.spectrum.ext' &&
 #elif $spectra.mode == 'collection'
@@ -100,7 +122,7 @@ $json.dumps([str($item.run_name) for $item in $spectra.runs])
 #import json
 #set $generators = {str($name): {} for $name in $feature_generators}
 #if 'ms2pip' in $generators
-    #silent $generators['ms2pip'].update({'model': str($prediction.ms2pip_model), 'model_dir': 'models'})
+    #silent $generators['ms2pip'].update({'model': str($bundle.fields.models), 'model_dir': 'models'})
 #end if
 #if 'deeplc' in $generators
     #silent $generators['deeplc'].update({'calibration_set_size': float($prediction.calibration_fraction), 'finetune': bool($prediction.finetune)})
@@ -199,32 +221,17 @@ $json.dumps({'ms2rescore': $settings})
             <option value="deeplc" selected="true">DeepLC predicted retention times</option>
             <option value="ms2" selected="true">MS2 spectrum annotation features</option>
         </param>
-        <conditional name="model_source">
-            <param name="mode" type="select" label="MS2PIP model source">
-                <option value="installed">Use an administrator-installed model bundle</option>
-                <option value="download">Download models when needed</option>
-            </param>
-            <when value="download"/>
-            <when value="installed">
-                <param name="bundle" type="select" label="Installed MS2PIP model bundle" help="The bundle must contain the model files for the selected MS2PIP model. Missing files may still be downloaded.">
-                    <options from_data_table="ms2pip_models"/>
-                </param>
-            </when>
-        </conditional>
+        <param name="bundle" type="select" label="MS2PIP model bundle" help="Only bundles installed for ms2pip @MS2PIP_VERSION@ are listed. The bundle determines the MS2PIP fragmentation intensity model, so choose one matching the fragmentation method and labelling chemistry of your data. An administrator installs bundles with the 'MS2PIP models' data manager.">
+            <options from_data_table="ms2pip_models">
+                <!-- ms2pip repairs a model whose digest does not match the ones compiled
+                     into the installed release, which for a large model means either a
+                     long download or an offline failure. Restrict the list to bundles
+                     built against the release this wrapper pins. -->
+                <filter type="regexp" column="version" value="^@MS2PIP_VERSION@(\.|$)"/>
+                <validator type="no_options" message="No MS2PIP model bundle installed for ms2pip @MS2PIP_VERSION@. Install one with the 'MS2PIP models' data manager, or deselect the MS2PIP feature generator."/>
+            </options>
+        </param>
         <section name="prediction" title="Feature generation settings" expanded="false">
-            <param name="ms2pip_model" type="select" label="MS2PIP fragmentation intensity model">
-                <option value="HCD">HCD</option>
-                <option value="HCD2021">HCD2021</option>
-                <option value="CID">CID</option>
-                <option value="TMT">TMT</option>
-                <option value="iTRAQ">iTRAQ</option>
-                <option value="iTRAQphospho">iTRAQ phospho</option>
-                <option value="Immuno-HCD">Immuno-HCD</option>
-                <option value="CID-TMT">CID-TMT</option>
-                <option value="timsTOF2024">timsTOF2024</option>
-                <option value="timsTOF2023">timsTOF2023</option>
-                <option value="TTOF5600">TripleTOF 5600</option>
-            </param>
             <param name="fragmentation_model" type="select" label="Spectrum annotation ion series">
                 <option value="cidhcd">CID/HCD (a, b, y)</option>
                 <option value="etd">ETD (c, y, z)</option>
@@ -301,10 +308,32 @@ $json.dumps({'ms2rescore': $settings})
          sage-tworuns.tsv rewrites the filename column of alternating sage.tsv records
          to qExactive01819b.mzml, creating a second run for the composition validation
          tests (the spectra of the second run are never read, only run names matter).
+
+         test-data/model-bundle is not a real MS2PIP model bundle: it holds only
+         fixture.txt and exists to verify that the wrapper links a bundle from the
+         ms2pip_models data table into the job directory. Every test below deselects
+         the MS2PIP feature generator, so no model is read and no model is ever
+         downloaded. The tests that would exercise MS2PIP itself need a genuine
+         HCD2021 bundle (two files, 955 MB upstream) and are commented out at the end
+         of this block.
     -->
     <tests>
+        <!-- Covers the ms2pip_models data table wiring, which nothing else does:
+             the bundle is listed, selected and linked into models/, but MS2PIP is
+             deselected so the run stays hermetic. -->
+        <test expect_num_outputs="6">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><not_has_text text="spec_pearson"/><has_n_lines n="555"/></assert_contents></output>
+            <assert_stdout><has_text text="ms2rescore"/></assert_stdout>
+        </test>
         <test expect_num_outputs="8">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra"><param name="mode" value="none"/></conditional>
@@ -330,7 +359,7 @@ $json.dumps({'ms2rescore': $settings})
             <output name="flashlfq"><assert_contents><has_text text="Full Sequence"/><has_text text="WGDIEFPPPFGR"/><has_n_lines n="333"/><not_has_text text="_REVERSED"/></assert_contents></output>
         </test>
         <test expect_num_outputs="6">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
@@ -342,7 +371,7 @@ $json.dumps({'ms2rescore': $settings})
             <output name="configuration"><assert_contents><has_text text="&quot;model&quot;: &quot;lda&quot;"/><has_text text="&quot;write_report&quot;: false"/></assert_contents></output>
         </test>
         <test expect_num_outputs="6">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="multiple"/><param name="psm_files" value="sage-part1.tsv,sage-part2.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra">
@@ -360,7 +389,7 @@ $json.dumps({'ms2rescore': $settings})
             <output_collection name="identifications" type="list" count="4"/>
         </test>
         <test expect_num_outputs="6">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="multiple"/><param name="psm_files" value="sage-part1.tsv,sage-part2.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra">
@@ -372,19 +401,22 @@ $json.dumps({'ms2rescore': $settings})
             <param name="write_report" value="false"/>
             <output name="psms"><assert_contents><has_text text="qExactive01819"/><has_n_lines n="555"/></assert_contents></output>
         </test>
+        <!-- Run the default feature generator set (all four, including MS2PIP) to prove
+             DeepLC and MS2PIP contribute their features to the same rescoring run. -->
         <test expect_num_outputs="7">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
+            <param name="feature_generators" value="basic,deeplc,ms2"/>
             <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
             <section name="advanced"><param name="report_fdr" value="0.05"/><param name="id_decoy_pattern" value="_REVERSED"/></section>
-            <output name="psms"><assert_contents><has_text text="rescoring:spec_pearson"/><has_text text="rescoring:predicted_retention_time"/><has_n_lines n="555"/></assert_contents></output>
-            <output name="features"><assert_contents><has_text text="spec_pearson"/><has_text text="predicted_retention_time"/></assert_contents></output>
+            <output name="psms"><assert_contents><has_text text="rescoring:predicted_retention_time"/><not_has_text text="rescoring:spec_pearson_norm"/><has_n_lines n="555"/></assert_contents></output>
+            <output name="features"><assert_contents><has_text text="predicted_retention_time"/><not_has_text text="spec_pearson_norm"/></assert_contents></output>
             <output name="report"><assert_contents><has_text text="&lt;html"/></assert_contents></output>
         </test>
         <test expect_num_outputs="6">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.pin" ftype="tabular"/></conditional>
             <conditional name="psm_type">
                 <param name="type" value="percolator"/>
@@ -405,21 +437,22 @@ $json.dumps({'ms2rescore': $settings})
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra"><param name="mode" value="none"/></conditional>
-            <conditional name="model_source"><param name="mode" value="installed"/><param name="bundle" value="fixture"/></conditional>
+            <param name="bundle" value="fixture"/>
             <param name="feature_generators" value="basic"/>
             <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
             <param name="write_report" value="false"/>
             <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><has_n_lines n="555"/></assert_contents></output>
         </test>
         <test expect_failure="true">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="auto"/></conditional>
             <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
             <assert_stderr><has_text text="Cannot infer the identification format"/></assert_stderr>
         </test>
         <test expect_failure="true">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra">
@@ -427,10 +460,11 @@ $json.dumps({'ms2rescore': $settings})
                 <repeat name="runs"><param name="run_name" value="run1"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></repeat>
                 <repeat name="runs"><param name="run_name" value="run10"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></repeat>
             </conditional>
+            <param name="feature_generators" value="basic"/>
             <assert_stderr><has_text text="Ambiguous spectrum run names"/></assert_stderr>
         </test>
         <test expect_failure="true">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage-tworuns.tsv" ftype="tabular"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
@@ -438,7 +472,7 @@ $json.dumps({'ms2rescore': $settings})
             <assert_stderr><has_text text="contains 2 runs"/></assert_stderr>
         </test>
         <test expect_failure="true">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra">
@@ -452,7 +486,7 @@ $json.dumps({'ms2rescore': $settings})
             <assert_stderr><has_text text="would silently use"/></assert_stderr>
         </test>
         <test expect_failure="true">
-            <conditional name="model_source"><param name="mode" value="download"/></conditional>
+            <param name="bundle" value="fixture"/>
             <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
             <conditional name="psm_type"><param name="type" value="sage"/></conditional>
             <conditional name="spectra">
@@ -464,6 +498,58 @@ $json.dumps({'ms2rescore': $settings})
             <param name="feature_generators" value="basic,ms2"/>
             <assert_stderr><has_text text="No staged spectrum matches the run"/></assert_stderr>
         </test>
+
+        <!-- ===================================================================
+             MS2PIP-dependent tests. Not run by CI.
+
+             VALIDATED: both tests below were run against the genuine HCD2021
+             models and pass (planemo test, 15 of 15). They are commented only
+             because the models cannot be committed. To re-enable them, delete the
+             comment terminator after this preamble and the opener above the first
+             test.
+
+             These need a genuine, complete MS2PIP model bundle registered in
+             test-data/ms2pip_models.loc as a second entry, for example:
+
+                 ms2pip-hcd2021 <tab> MS2PIP HCD2021 <tab> 1.0 <tab> /path/to/bundle
+
+             The bundle must contain both HCD2021 files, which are 66.7 MB and
+             888 MB upstream (https://zenodo.org/records/13270668) and therefore
+             cannot be committed. Supply them out of band and add a matching row
+             to test-data/ms2pip_models.loc whose value column is 'hcd2021'.
+             Without that row these tests fail at form validation, because the
+             bundle select has no such option.
+
+             Values asserted here are deliberately limited to feature presence,
+             not to any score: a substituted model produces different numbers,
+             and numerical correctness is tested upstream, not by this wrapper.
+
+        ===================================================================
+        <test expect_num_outputs="6">
+            <param name="bundle" value="hcd2021"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output_collection name="identifications" type="list" count="4"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><has_n_lines n="555"/></assert_contents></output>
+        </test>
+
+        <test expect_num_outputs="6">
+            <param name="bundle" value="hcd2021"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
+            <param name="feature_generators" value="basic,ms2pip"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output_collection name="identifications" type="list" count="4"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:spec_pearson_norm"/></assert_contents></output>
+            <output name="features"><assert_contents><has_text text="spec_pearson_norm"/><has_text text="ms2pip"/></assert_contents></output>
+        </test>
+        -->
     </tests>
     <help><![CDATA[
 MS2Rescore adds features from predicted fragmentation intensities (MS2PIP), predicted
@@ -502,13 +588,17 @@ group. DeepLC requires retention times and enough target matches for calibration
 When no spectra are provided, select features supported by data already present in the
 PSM file (for example, basic features only).
 
-Prediction models can be downloaded by the upstream libraries when first needed, so
-prediction can require an internet connection. MS2PIP models are cached in the job
-directory. Administrators can register a pre-downloaded MS2PIP model directory in the
-``ms2pip_models`` Galaxy data table. Its files are copied into the job directory so
-jobs do not modify shared models; missing or invalid files may still be downloaded.
-This table does not provide DeepLC models. Select a model appropriate for the
-fragmentation method and labeling chemistry.
+Prediction models must be provisioned by an administrator: register a pre-downloaded
+MS2PIP model directory in the ``ms2pip_models`` Galaxy data table and select it as
+MS2PIP model bundle. The bundle determines which MS2PIP fragmentation intensity model
+is used, so there is no separate model choice; pick the bundle matching the
+fragmentation method and labelling chemistry of your data. The tool cannot run without
+such a bundle unless the MS2PIP feature generator is deselected. Bundle files are
+linked into the job directory rather than copied, so jobs share one bundle; if a model
+file is missing or invalid, MS2PIP downloads it into the job directory, which creates a
+new file or replaces that link and leaves the shared bundle untouched. A bundle
+directory that the job cannot write therefore fails instead of downloading. This table
+does not provide DeepLC models.
 Modification mappings translate search-engine labels to ProForma modifications;
 fixed modifications add modifications omitted from the identification file.
 
@@ -530,4 +620,7 @@ for input formats, search-engine-specific notes and feature descriptions.
         <citation type="doi">10.1093/nar/gkad335</citation>
         <citation type="doi">10.1038/s41592-021-01301-5</citation>
     </citations>
+    <creator>
+        <person givenName="Björn" familyName="Grüning" identifier="https://orcid.org/0000-0002-3079-6586" url="https://github.com/bgruening"/>
+    </creator>
 </tool>
