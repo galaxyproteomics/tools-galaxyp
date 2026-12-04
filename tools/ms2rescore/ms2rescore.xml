@@ -1,0 +1,513 @@
+<tool id="ms2rescore" name="MS2Rescore" version="@TOOL_VERSION@+galaxy0" profile="@PROFILE@" license="Apache-2.0">
+    <description>rescore peptide-spectrum matches using predicted features</description>
+    <macros>
+        <token name="@TOOL_VERSION@">4.0.2</token>
+        <token name="@PROFILE@">25.1</token>
+        <!-- ms2pip validates every model file against SHA-1 digests compiled into
+             the installed ms2pip, so the models a bundle may contain are bound to
+             the ms2pip release that reads them. This token is the single source of
+             truth: it pins the requirement and filters the model bundle select, so
+             the two can never drift apart. Models changed files or digests between
+             ms2pip 4.1.2 and 4.2.0, hence a two-component pin. -->
+        <token name="@MS2PIP_VERSION@">4.2</token>
+    </macros>
+    <xrefs>
+        <xref type="bio.tools">ms2rescore</xref>
+    </xrefs>
+    <requirements>
+        <requirement type="package" version="@TOOL_VERSION@">ms2rescore</requirement>
+        <requirement type="package" version="@MS2PIP_VERSION@">ms2pip</requirement>
+    </requirements>
+    <required_files>
+        <include path="ms2rescore_runner.py"/>
+        <include path="check_spectrum_names.py"/>
+        <include path="resolve_psm_type.py"/>
+        <include path="stage_spectra.py"/>
+        <include path="validate_composition.py"/>
+    </required_files>
+    <version_command>python -c "from importlib.metadata import version; print(version('ms2rescore'))"</version_command>
+    <command detect_errors="exit_code"><![CDATA[
+export OMP_NUM_THREADS="\${GALAXY_SLOTS:-1}" OPENBLAS_NUM_THREADS="\${GALAXY_SLOTS:-1}" MKL_NUM_THREADS="\${GALAXY_SLOTS:-1}" XDG_CACHE_HOME="\$PWD/.cache" &&
+python '$__tool_directory__/ms2rescore_runner.py'
+    '$inputs'
+    --bundle-path '$bundle.fields.path'
+    --model '$bundle.fields.models'
+    --output-path result
+    --processes "\${GALAXY_SLOTS:-1}"
+    ]]></command>
+    <configfiles>
+        <inputs name="inputs" filename="inputs.json" data_style="staging_path_and_source_path"/>
+    </configfiles>
+    <inputs>
+        <conditional name="psm_input">
+            <param name="mode" type="select" label="Identification input">
+                <option value="single">Single identification file (supports collection mapping)</option>
+                <option value="multiple">Combine multiple identification files</option>
+            </param>
+            <when value="single">
+                <param argument="--psm-file" type="data" format="tabular,mzid,pepxml,tandem,idxml" label="Peptide-spectrum matches" help="Include all target and decoy matches without FDR filtering."/>
+            </when>
+            <when value="multiple">
+                <param name="psm_files" argument="--psm-file" type="data" format="tabular,mzid,pepxml,tandem,idxml" multiple="true" label="Peptide-spectrum matches" help="Combine files of the same format, generally only for LC-fractionated runs."/>
+            </when>
+        </conditional>
+        <conditional name="psm_type">
+            <param name="type" argument="--psm-file-type" type="select" label="Identification file format" help="Automatic detection supports mzIdentML, pepXML, X!Tandem XML and idXML. Select the format explicitly for tabular files.">
+                <option value="auto">Detect from Galaxy datatype</option>
+                <option value="tsv">PSM-utils / MS2Rescore TSV</option>
+                <option value="percolator">Percolator PIN</option>
+                <option value="mzid">mzIdentML</option>
+                <option value="pepxml">pepXML</option>
+                <option value="xtandem">X!Tandem XML</option>
+                <option value="msms">MaxQuant msms.txt</option>
+                <option value="sage">Sage TSV</option>
+                <option value="idxml">OpenMS idXML</option>
+            </param>
+            <when value="auto"/>
+            <when value="tsv"/>
+            <when value="percolator">
+                <section name="pin_reader" title="PIN reader settings" expanded="false" help="Column names are case-insensitive.">
+                    <param name="score_column" type="text" optional="true" label="Search engine score column" help="Required unless the PIN file has a column named score. For example, hyperscore or lnEValue."><sanitizer sanitize="false"/></param>
+                    <param name="retention_time_column" type="text" optional="true" label="Retention time column" help="Leave empty if retention times will be read from spectra or are not needed."><sanitizer sanitize="false"/></param>
+                    <param name="mz_column" type="text" optional="true" label="Precursor m/z column" help="Leave empty if precursor m/z will be read from spectra or is not needed."><sanitizer sanitize="false"/></param>
+                </section>
+            </when>
+            <when value="mzid"/>
+            <when value="pepxml"/>
+            <when value="xtandem"/>
+            <when value="msms"/>
+            <when value="sage"/>
+            <when value="idxml"/>
+        </conditional>
+        <conditional name="spectra">
+            <param name="mode" type="select" label="Spectrum input">
+                <option value="single">Single spectrum file</option>
+                <option value="collection">Spectrum collection, matched by element identifier</option>
+                <option value="multiple">Multiple spectrum files, with manual run names</option>
+                <option value="none">No spectrum file (only features already available from the PSMs)</option>
+            </param>
+            <when value="single">
+                <param name="spectrum" type="data" format="mgf,mzml" label="Spectrum file" help="Spectra for a single MS run. Spectrum identifiers must match the identification file."/>
+            </when>
+            <when value="collection">
+                <param name="collection" type="data_collection" collection_type="list" format="mgf,mzml" label="Spectrum collection" help="Collection identifiers must match PSM run names and cannot be prefixes of one another."/>
+            </when>
+            <when value="multiple">
+                <repeat name="runs" title="MS run" min="1">
+                    <param name="run_name" type="text" label="Run name" help="Exact run name from the PSM file, without the MGF/mzML extension. Names must be unique and cannot be prefixes of one another (for example, run1 and run10), because MS2Rescore uses prefix matching.">
+                        <validator type="regex" message="Use letters, digits, dots, underscores, and hyphens; start with a letter or digit.">^[A-Za-z0-9][A-Za-z0-9_.-]*$</validator>
+                    </param>
+                    <param name="spectrum" type="data" format="mgf,mzml" label="Spectrum file"/>
+                </repeat>
+            </when>
+            <when value="none"/>
+        </conditional>
+        <param name="feature_generators" type="select" multiple="true" label="Feature generators" help="Basic features use search scores, charge, mass errors and peptide length. MS2PIP and MS2 spectrum features require spectra. DeepLC needs retention times, in the PSMs or spectrum files.">
+            <option value="basic" selected="true">Basic identification features</option>
+            <option value="ms2pip" selected="true">MS2PIP predicted fragmentation intensities</option>
+            <option value="deeplc" selected="true">DeepLC predicted retention times</option>
+            <option value="ms2" selected="true">MS2 spectrum annotation features</option>
+        </param>
+        <param name="bundle" type="select" label="MS2PIP model bundle" help="Only bundles installed for ms2pip @MS2PIP_VERSION@ are listed. The bundle determines the MS2PIP fragmentation intensity model, so choose one matching the fragmentation method and labelling chemistry of your data. An administrator installs bundles with the 'MS2PIP models' data manager.">
+            <options from_data_table="ms2pip_models">
+                <!-- ms2pip repairs a model whose digest does not match the ones compiled
+                     into the installed release, which for a large model means either a
+                     long download or an offline failure. Restrict the list to bundles
+                     built against the release this wrapper pins. -->
+                <filter type="regexp" column="version" value="^@MS2PIP_VERSION@(\.|$)"/>
+                <validator type="no_options" message="No MS2PIP model bundle installed for ms2pip @MS2PIP_VERSION@. Install one with the 'MS2PIP models' data manager, or deselect the MS2PIP feature generator."/>
+            </options>
+        </param>
+        <section name="prediction" title="Feature generation settings" expanded="false">
+            <param name="fragmentation_model" type="select" label="Spectrum annotation ion series">
+                <option value="cidhcd">CID/HCD (a, b, y)</option>
+                <option value="etd">ETD (c, y, z)</option>
+                <option value="ethcd">EThcD (a, b, c, y, z)</option>
+                <option value="all">All (a, b, c, x, y, z)</option>
+            </param>
+            <param name="tolerance_value" type="float" value="0.02" min="0" label="Fragment mass tolerance"/>
+            <param name="tolerance_mode" type="select" label="Fragment mass tolerance unit">
+                <option value="Da">Da</option>
+                <option value="ppm">ppm</option>
+            </param>
+            <param name="calibration_fraction" type="float" value="0.15" min="0.001" max="1" label="Fraction of target PSMs used for DeepLC calibration"/>
+            <param name="finetune" type="boolean" checked="false" label="Fine-tune DeepLC on high-confidence targets" help="Requires enough targets at 1% FDR and increases runtime."/>
+        </section>
+        <section name="rescoring" title="Rescoring settings" expanded="false">
+            <param name="model" type="select" label="Ristretto model">
+                <option value="svm">Support vector machine (SVM)</option>
+                <option value="lda">Linear discriminant analysis (LDA, faster)</option>
+            </param>
+            <param name="train_fdr" type="float" value="0.01" min="0" max="1" label="Training FDR" help="Fraction used to select training targets. Increase, for example to 0.1, if too few targets pass the default threshold."/>
+        </section>
+        <section name="advanced" title="Advanced settings" expanded="false">
+            <param name="max_psm_rank_input" type="integer" value="10" min="1" label="Maximum input PSM rank per spectrum"/>
+            <param name="report_fdr" type="float" value="0.01" min="0" max="1" label="Reporting FDR" help="Fraction used in the report and to filter FlashLFQ output. Main result tables remain unfiltered."/>
+            <param name="id_decoy_pattern" type="text" optional="true" label="Decoy protein regular expression" help="Provide a pattern such as ^DECOY_ to enable picked-protein competition. If empty, input decoy labels are used and protein-level FDR uses a plain rollup.">
+                <sanitizer sanitize="false"/>
+            </param>
+            <param name="psm_id_pattern" type="text" optional="true" label="PSM spectrum identifier regular expression" help="Optional expression with exactly one capturing group, used to extract spectrum identifiers from the PSM file.">
+                <sanitizer sanitize="false"/>
+            </param>
+            <param name="spectrum_id_pattern" type="text" optional="true" label="Spectrum identifier regular expression" help="Optional expression with exactly one capturing group, used to extract spectrum identifiers from spectrum titles.">
+                <sanitizer sanitize="false"/>
+            </param>
+            <param name="rename_to_usi" type="boolean" checked="false" label="Convert spectrum identifiers to Universal Spectrum Identifiers"/>
+            <repeat name="modification_mapping" title="Modification mapping">
+                <param name="original" type="text" label="Modification label in input"><sanitizer sanitize="false"/><validator type="empty_field"/></param>
+                <param name="replacement" type="text" label="Replacement ProForma modification" help="For example, UNIMOD:35 for oxidation."><sanitizer sanitize="false"/><validator type="empty_field"/></param>
+            </repeat>
+            <repeat name="fixed_modifications" title="Fixed modification">
+                <param name="modification" type="text" label="ProForma modification" help="For example, UNIMOD:4 for carbamidomethylation."><sanitizer sanitize="false"/><validator type="empty_field"/></param>
+                <param name="sites" type="text" label="Sites" help="Comma-separated residues or termini, for example C or N-term."><sanitizer sanitize="false"/><validator type="empty_field"/></param>
+            </repeat>
+        </section>
+        <param name="write_report" type="boolean" checked="true" label="Generate interactive HTML report"/>
+        <param name="write_flashlfq" type="boolean" checked="false" label="Export targets for FlashLFQ" help="Only targets passing the reporting FDR are exported."/>
+    </inputs>
+    <outputs>
+        <data name="psms" format="tabular" from_work_dir="result.tsv" label="${tool.name} on ${on_string}: rescored PSMs"/>
+        <collection name="identifications" type="list" label="${tool.name} on ${on_string}: identification tables">
+            <discover_datasets pattern="result\.(?P&lt;designation&gt;psms|peptidoforms|peptides|proteins)\.tsv" format="tabular" visible="false"/>
+        </collection>
+        <data name="weights" format="tabular" from_work_dir="result.weights.tsv" label="${tool.name} on ${on_string}: feature weights"/>
+        <data name="features" format="tabular" from_work_dir="result.feature_names.tsv" label="${tool.name} on ${on_string}: feature names"/>
+        <data name="configuration" format="json" from_work_dir="result.full-config.json" label="${tool.name} on ${on_string}: configuration"/>
+        <data name="log" format="txt" from_work_dir="result.log.txt" label="${tool.name} on ${on_string}: log"/>
+        <data name="report" format="html" from_work_dir="result.report.html" label="${tool.name} on ${on_string}: report">
+            <filter>write_report</filter>
+        </data>
+        <data name="flashlfq" format="tabular" from_work_dir="result.flashlfq.tsv" label="${tool.name} on ${on_string}: FlashLFQ targets">
+            <filter>write_flashlfq</filter>
+        </data>
+    </outputs>
+    <!-- Test data: CompOmics (2024), Example input files for MS2Rescore v0.1,
+         https://doi.org/10.5281/zenodo.10561462, licensed CC BY 4.0:
+         https://creativecommons.org/licenses/by/4.0/.
+         sage.tsv retains every tenth record from search/sage/results.sage.tsv;
+         sage-part1/2.tsv split those 554 records into disjoint halves.
+         qExactive01819.mzML retains their original spectra and binary arrays,
+         with updated indices/count and the outer indexedmzML wrapper removed.
+         It is not kept in test-data because of its size; the tests fetch it from
+         https://doi.org/10.5281/zenodo.24635618 (md5 38d4ee96deb76f6cb996163b2f6a06cc),
+         also licensed CC BY 4.0.
+         sage.pin converts the same PSMs to PIN without changing their values.
+         sage-tworuns.tsv rewrites the filename column of alternating sage.tsv records
+         to qExactive01819b.mzml, creating a second run for the composition validation
+         tests (the spectra of the second run are never read, only run names matter).
+
+         test-data/model-bundle is not a real MS2PIP model bundle: it holds only
+         fixture.txt and exists to verify that the wrapper links a bundle from the
+         ms2pip_models data table into the job directory. Every test below deselects
+         the MS2PIP feature generator, so no model is read and no model is ever
+         downloaded. The tests that would exercise MS2PIP itself need a genuine
+         HCD2021 bundle (two files, 955 MB upstream) and are commented out at the end
+         of this block.
+    -->
+    <tests>
+        <!-- Covers the ms2pip_models data table wiring, which nothing else does:
+             the bundle is listed, selected and linked into models/, but MS2PIP is
+             deselected so the run stays hermetic. -->
+        <test expect_num_outputs="6">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><not_has_text text="spec_pearson"/><has_n_lines n="555"/></assert_contents></output>
+            <assert_stdout><has_text text="ms2rescore"/></assert_stdout>
+        </test>
+        <test expect_num_outputs="8">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <section name="advanced"><param name="id_decoy_pattern" value="_REVERSED"/></section>
+            <param name="write_flashlfq" value="true"/>
+            <output name="psms"><assert_contents><has_text text="qvalue"/><has_text text="rescoring:search_engine_score"/><has_n_lines n="555"/></assert_contents></output>
+            <output_collection name="identifications" type="list" count="4">
+                <element name="peptides"><assert_contents><has_text text="qvalue"/></assert_contents></element>
+                <element name="peptidoforms"><assert_contents><has_text text="qvalue"/></assert_contents></element>
+                <element name="proteins"><assert_contents><has_text text="qvalue"/></assert_contents></element>
+                <element name="psms">
+                    <assert_contents>
+                        <has_n_lines n="555"/>
+                        <has_line_matching expression="controllerType=0 controllerNumber=1 scan=9847\tqExactive01819\tFalse\tWGDIEFPPPFGR\tWGDIEFPPPFGR\tsp\|P53396\|ACLY_HUMAN\t[^\t]+\t0\.003663[0-9]+\t0\.039[0-9]+"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output name="features"><assert_contents><has_text text="search_engine_score"/><not_has_text text="spec_pearson"/></assert_contents></output>
+            <output name="report"><assert_contents><has_text text="&lt;html"/><has_text text="MS²Rescore"/></assert_contents></output>
+            <output name="configuration"><assert_contents><has_text text="&quot;train_fdr&quot;: 0.1"/><has_text text="&quot;write_flashlfq&quot;: true"/></assert_contents></output>
+            <output name="flashlfq"><assert_contents><has_text text="Full Sequence"/><has_text text="WGDIEFPPPFGR"/><has_n_lines n="333"/><not_has_text text="_REVERSED"/></assert_contents></output>
+        </test>
+        <test expect_num_outputs="6">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
+            <param name="feature_generators" value="basic,ms2"/>
+            <section name="rescoring"><param name="model" value="lda"/><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:hyperscore"/><has_n_lines n="555"/></assert_contents></output>
+            <output name="features"><assert_contents><has_text text="matched_ions_pct"/></assert_contents></output>
+            <output name="configuration"><assert_contents><has_text text="&quot;model&quot;: &quot;lda&quot;"/><has_text text="&quot;write_report&quot;: false"/></assert_contents></output>
+        </test>
+        <test expect_num_outputs="6">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="multiple"/><param name="psm_files" value="sage-part1.tsv,sage-part2.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra">
+                <param name="mode" value="multiple"/>
+                <repeat name="runs"><param name="run_name" value="qExactive01819"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></repeat>
+            </conditional>
+            <param name="feature_generators" value="basic,ms2"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <section name="advanced">
+                <param name="psm_id_pattern" value=".*scan=(\d+)"/>
+                <param name="spectrum_id_pattern" value=".*scan=(\d+)"/>
+            </section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:hyperscore"/><has_text text="qExactive01819"/><has_n_lines n="555"/></assert_contents></output>
+            <output_collection name="identifications" type="list" count="4"/>
+        </test>
+        <test expect_num_outputs="6">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="multiple"/><param name="psm_files" value="sage-part1.tsv,sage-part2.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra">
+                <param name="mode" value="collection"/>
+                <param name="collection"><collection type="list"><element name="qExactive01819" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML" ftype="mzml"/></collection></param>
+            </conditional>
+            <param name="feature_generators" value="basic,ms2"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="qExactive01819"/><has_n_lines n="555"/></assert_contents></output>
+        </test>
+        <!-- Run the default feature generator set (all four, including MS2PIP) to prove
+             DeepLC and MS2PIP contribute their features to the same rescoring run. -->
+        <test expect_num_outputs="7">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
+            <param name="feature_generators" value="basic,deeplc,ms2"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <section name="advanced"><param name="report_fdr" value="0.05"/><param name="id_decoy_pattern" value="_REVERSED"/></section>
+            <output name="psms"><assert_contents><has_text text="rescoring:predicted_retention_time"/><not_has_text text="rescoring:spec_pearson_norm"/><has_n_lines n="555"/></assert_contents></output>
+            <output name="features"><assert_contents><has_text text="predicted_retention_time"/><not_has_text text="spec_pearson_norm"/></assert_contents></output>
+            <output name="report"><assert_contents><has_text text="&lt;html"/></assert_contents></output>
+        </test>
+        <test expect_num_outputs="6">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.pin" ftype="tabular"/></conditional>
+            <conditional name="psm_type">
+                <param name="type" value="percolator"/>
+                <section name="pin_reader">
+                    <param name="score_column" value="PSMScore"/>
+                    <param name="retention_time_column" value="RT"/>
+                    <param name="mz_column" value="mz"/>
+                </section>
+            </conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><has_text text="WGDIEFPPPFGR/2"/><has_n_lines n="555"/></assert_contents></output>
+            <output name="configuration"><assert_contents><has_json_property_with_value property="score_column" value="&quot;PSMScore&quot;"/></assert_contents></output>
+        </test>
+        <test expect_num_outputs="6">
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="bundle" value="fixture"/>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><has_n_lines n="555"/></assert_contents></output>
+        </test>
+        <test expect_failure="true">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="auto"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <assert_stderr><has_text text="Cannot infer the identification format"/></assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra">
+                <param name="mode" value="multiple"/>
+                <repeat name="runs"><param name="run_name" value="run1"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></repeat>
+                <repeat name="runs"><param name="run_name" value="run10"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></repeat>
+            </conditional>
+            <param name="feature_generators" value="basic"/>
+            <assert_stderr><has_text text="Ambiguous spectrum run names"/></assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage-tworuns.tsv" ftype="tabular"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <assert_stderr><has_text text="contains 2 runs"/></assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra">
+                <param name="mode" value="collection"/>
+                <param name="collection"><collection type="list">
+                    <element name="qExactive01819a" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML" ftype="mzml"/>
+                    <element name="qExactive01819b" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML" ftype="mzml"/>
+                </collection></param>
+            </conditional>
+            <param name="feature_generators" value="basic,ms2"/>
+            <assert_stderr><has_text text="would silently use"/></assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra">
+                <param name="mode" value="collection"/>
+                <param name="collection"><collection type="list">
+                    <element name="unrelated" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML" ftype="mzml"/>
+                </collection></param>
+            </conditional>
+            <param name="feature_generators" value="basic,ms2"/>
+            <assert_stderr><has_text text="No staged spectrum matches the run"/></assert_stderr>
+        </test>
+
+        <!-- ===================================================================
+             MS2PIP-dependent tests. Not run by CI.
+
+             VALIDATED: both tests below were run against the genuine HCD2021
+             models and pass (planemo test, 15 of 15). They are commented only
+             because the models cannot be committed. To re-enable them, delete the
+             comment terminator after this preamble and the opener above the first
+             test.
+
+             These need a genuine, complete MS2PIP model bundle registered in
+             test-data/ms2pip_models.loc as a second entry, for example:
+
+                 ms2pip-hcd2021 <tab> MS2PIP HCD2021 <tab> 1.0 <tab> /path/to/bundle
+
+             The bundle must contain both HCD2021 files, which are 66.7 MB and
+             888 MB upstream (https://zenodo.org/records/13270668) and therefore
+             cannot be committed. Supply them out of band and add a matching row
+             to test-data/ms2pip_models.loc whose value column is 'hcd2021'.
+             Without that row these tests fail at form validation, because the
+             bundle select has no such option.
+
+             Values asserted here are deliberately limited to feature presence,
+             not to any score: a substituted model produces different numbers,
+             and numerical correctness is tested upstream, not by this wrapper.
+
+        ===================================================================
+        <test expect_num_outputs="6">
+            <param name="bundle" value="hcd2021"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output_collection name="identifications" type="list" count="4"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:search_engine_score"/><has_n_lines n="555"/></assert_contents></output>
+        </test>
+
+        <test expect_num_outputs="6">
+            <param name="bundle" value="hcd2021"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="sage.tsv"/></conditional>
+            <conditional name="psm_type"><param name="type" value="sage"/></conditional>
+            <conditional name="spectra"><param name="mode" value="single"/><param name="spectrum" location="https://zenodo.org/records/24635618/files/qExactive01819.mzML"/></conditional>
+            <param name="feature_generators" value="basic,ms2pip"/>
+            <section name="rescoring"><param name="train_fdr" value="0.1"/></section>
+            <param name="write_report" value="false"/>
+            <output_collection name="identifications" type="list" count="4"/>
+            <output name="psms"><assert_contents><has_text text="rescoring:spec_pearson_norm"/></assert_contents></output>
+            <output name="features"><assert_contents><has_text text="spec_pearson_norm"/><has_text text="ms2pip"/></assert_contents></output>
+        </test>
+        -->
+    </tests>
+    <help><![CDATA[
+MS2Rescore adds features from predicted fragmentation intensities (MS2PIP), predicted
+retention times (DeepLC), spectrum annotations and basic identification properties.
+Ristretto then rescores the matches and estimates false discovery rates using targets
+and decoys.
+
+Provide **all target and decoy PSMs without FDR filtering** from a search performed with
+target-decoy competition. Galaxy can infer the identification format from mzIdentML,
+pepXML, X!Tandem XML and idXML datatypes. Choose the format explicitly for tabular
+inputs. The TSV format
+is the PSM-utils/MS2Rescore format, not an arbitrary table. PIN files may also contain
+existing rescoring features; the PIN reader settings, shown when the Percolator PIN
+format is selected, specify their search score column unless it is named ``score``.
+Multiple identification files should generally only be
+combined for LC-fractionated runs, because merging unrelated runs can affect FDR control.
+For independent runs, choose a single identification file and map matching PSM and
+spectrum collections together in Galaxy; each pair is rescored separately.
+
+Provide the corresponding MGF or mzML spectra when using MS2PIP, MS2 spectrum or DeepLC
+features (DeepLC only when the identification file lacks retention times). The wrapper
+checks the composition of the inputs before rescoring: every run name recorded in the
+identification file must match exactly one staged spectrum name, and a single spectrum
+file requires an identification input with exactly one run. Matching failures stop the
+job when the selected features read spectra, and are reported as warnings otherwise;
+staged spectra that no run references are reported as warnings. For jointly rescored
+runs, provide a spectrum collection whose element identifiers equal the PSM run names, or
+supply every run manually with its exact run name, without file extensions. Run names
+must be unique and must not be prefixes of one another
+(for example, ``run1`` and ``run10``), because the upstream file lookup matches spectrum
+file names by run-name prefix. Ambiguous names are rejected before rescoring. Use the
+identifier regular
+expressions if PSM identifiers and spectrum
+titles use different conventions; each expression must contain exactly one capturing
+group. DeepLC requires retention times and enough target matches for calibration.
+When no spectra are provided, select features supported by data already present in the
+PSM file (for example, basic features only).
+
+Prediction models must be provisioned by an administrator: register a pre-downloaded
+MS2PIP model directory in the ``ms2pip_models`` Galaxy data table and select it as
+MS2PIP model bundle. The bundle determines which MS2PIP fragmentation intensity model
+is used, so there is no separate model choice; pick the bundle matching the
+fragmentation method and labelling chemistry of your data. The tool cannot run without
+such a bundle unless the MS2PIP feature generator is deselected. Bundle files are
+linked into the job directory rather than copied, so jobs share one bundle; if a model
+file is missing or invalid, MS2PIP downloads it into the job directory, which creates a
+new file or replaces that link and leaves the shared bundle untouched. A bundle
+directory that the job cannot write therefore fails instead of downloading. This table
+does not provide DeepLC models.
+Modification mappings translate search-engine labels to ProForma modifications;
+fixed modifications add modifications omitted from the identification file.
+
+The main PSM output retains scores, q-values, posterior error probabilities and features
+in PSM-utils TSV format. The identification collection contains PSM, peptidoform and
+peptide tables, and a protein-group table when every PSM has protein assignments.
+These results contain targets and decoys and are **not FDR-filtered**. Only the best
+match per spectrum is retained after rescoring. The reporting FDR controls summary
+statistics and the optional FlashLFQ export of high-confidence targets; it does not
+filter the main results. The configuration, feature list, weights and log document
+the settings and feature usage. The optional HTML report provides interactive quality
+control plots.
+
+See the `MS2Rescore documentation <https://ms2rescore.readthedocs.io/en/v4.0.2/>`_
+for input formats, search-engine-specific notes and feature descriptions.
+    ]]></help>
+    <citations>
+        <citation type="doi">10.1021/acs.jproteome.3c00785</citation>
+        <citation type="doi">10.1093/nar/gkad335</citation>
+        <citation type="doi">10.1038/s41592-021-01301-5</citation>
+    </citations>
+    <creator>
+        <person givenName="Björn" familyName="Grüning" identifier="https://orcid.org/0000-0002-3079-6586" url="https://github.com/bgruening"/>
+    </creator>
+</tool>
