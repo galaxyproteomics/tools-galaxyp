@@ -1,0 +1,269 @@
+<tool id="thyra" name="Thyra" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>converts imaging mass spectrometry data to the open SpatialData format</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <version_command>thyra --version</version_command>
+    <!-- detect_errors is intentionally not "aggressive": thyra logs its planned
+         refusals as "ERROR: ..." lines, but always exits non-zero for them, so
+         exit-code checking is sufficient and benign logger lines stay harmless. -->
+    <command detect_errors="exit_code"><![CDATA[
+@STAGE_IMZML@
+
+thyra input.imzML spatialdata.zarr
+    #if str($dataset_id):
+        --dataset-id '$dataset_id'
+    #end if
+    #if str($sample_id):
+        --sample-id '$sample_id'
+    #end if
+    #if str($pixel_size_condi.pixel_size) == 'manual':
+        #set ps = str($pixel_size_condi.x)
+        #if str($pixel_size_condi.y):
+            #set ps = ps + 'x' + str($pixel_size_condi.y)
+        #end if
+        --pixel-size '$ps'
+    #end if
+    #if $intensity_threshold:
+        --intensity-threshold $intensity_threshold
+    #end if
+    $handle_3d
+    #if $z_spacing:
+        --z-spacing $z_spacing
+    #end if
+    $resampling.resample
+    --resample-method $resampling.resample_method
+    --mass-axis-type $resampling.mass_axis_type
+    #if $resampling.resample_bins:
+        --resample-bins $resampling.resample_bins
+    #end if
+    #if $resampling.resample_width_at_mz:
+        --resample-width-at-mz $resampling.resample_width_at_mz
+    #end if
+    --resample-reference-mz $resampling.resample_reference_mz
+    #if $resampling.resample_min_mz:
+        --resample-min-mz $resampling.resample_min_mz
+    #end if
+    #if $resampling.resample_max_mz:
+        --resample-max-mz $resampling.resample_max_mz
+    #end if
+    $mobility.mobility_table
+    $mobility.mobility_heatmap
+    $mobility.mobility_grid
+    #if $mobility.mobility_bins:
+        --mobility-bins $mobility.mobility_bins
+    #end if
+    #if $mobility.mobility_min:
+        --mobility-min $mobility.mobility_min
+    #end if
+    #if $mobility.mobility_max:
+        --mobility-max $mobility.mobility_max
+    #end if
+    $mobility.msms_table
+    --spectrum-type $mobility.spectrum_type
+&&
+#if str($produce_report) == 'true':
+    thyra report spatialdata.zarr -o thyra_report.html &&
+#end if
+    python3 '${zip_store}'
+    ]]></command>
+    <configfiles>
+        <!-- Package the zarr store into the Galaxy spatialdata.zip datatype with the
+             Python standard library, so no zip binary is needed in the container. -->
+        <configfile name="zip_store"><![CDATA[
+import os
+import zipfile
+
+store = "spatialdata.zarr"
+with zipfile.ZipFile("spatialdata.spatialdata.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+    for root, dirs, files in os.walk(store):
+        for name in files:
+            path = os.path.join(root, name)
+            zf.write(path, os.path.relpath(path))
+]]></configfile>
+    </configfiles>
+    <inputs>
+        <param name="infile" type="data" format="imzml" label="imzML input" help="The imzML file with its binary .ibd partner, as produced by any vendor software. Other vendors (Bruker, Waters, PHI) must first export their data as imzML; continuous and processed mode are both supported."/>
+        <param argument="--dataset-id" type="text" optional="true" value="" label="Dataset identifier" help="Names every element of the output store (e.g. table key 'msi_dataset_z0', TIC image 'msi_dataset_z0_tic'). Letters, digits, underscores, dots and hyphens only.">
+            <expand macro="sanitize_dataset_id"/>
+        </param>
+        <param argument="--sample-id" type="text" optional="true" value="" label="Sample identifier" help="Names the sample in the store's metadata (msi_metadata.sample.sample_id). Stored as typed, so never enter a patient's name.">
+            <expand macro="sanitize_dataset_id"/>
+        </param>
+        <conditional name="pixel_size_condi">
+            <param name="pixel_size" type="select" label="Pixel size (µm)" help="Auto-detected from the metadata when declared. Set it explicitly when the metadata lacks it; a wrong value changes the geometry of the output images.">
+                <option value="auto" selected="true">Auto-detect from metadata</option>
+                <option value="manual">Specify</option>
+            </param>
+            <when value="auto"/>
+            <when value="manual">
+                <param name="x" type="integer" min="1" label="Pixel size x (µm)" help="Raster pitch along x, in micrometers."/>
+                <param name="y" type="integer" min="1" optional="true" label="Pixel size y (µm)" help="Raster pitch along y, in micrometers. Leave empty for square pixels: x then applies to both axes."/>
+            </when>
+        </conditional>
+        <param argument="--intensity-threshold" type="float" optional="true" min="0" label="Intensity threshold" help="Drop all peaks below this intensity before writing. Reduces the output size but is irreversible: inspect the data first (a value that removes every peak fails the conversion)."/>
+        <param argument="--handle-3d" type="boolean" truevalue="--handle-3d" falsevalue="" checked="false" label="Process as 3D volume" help="Combine consecutive slices into a single 3D table instead of writing one 2D image per slice."/>
+        <param argument="--z-spacing" type="float" optional="true" label="Z spacing (µm)" help="Distance between consecutive slices, in µm. Only used with 'Process as 3D volume'; there is no way to detect it from the data, so set it whenever you know it (with 3D on and no value given, the in-plane pixel size is assumed and the guess is recorded in the store)."/>
+        <section name="resampling" title="Mass axis resampling options" expanded="false" help="How spectra are mapped onto a shared m/z axis. The defaults are measured per instrument; start with no changes here.">
+            <param argument="--resample" type="boolean" truevalue="--resample" falsevalue="--no-resample" checked="true" label="Resample onto a shared mass axis" help="Off, each spectrum keeps its own m/z values. Most downstream tools need the shared axis, so leave this on."/>
+            <param argument="--resample-method" type="select" label="Resampling method" help="nearest_neighbor takes, per target bin, the nearest original m/z value (correct for centroid data). tic_preserving interpolates linearly and rescales so the total ion current is unchanged (correct for profile data whose axis law matches the target). auto picks per instrument.">
+                <option value="auto" selected="true">auto</option>
+                <option value="nearest_neighbor">nearest_neighbor</option>
+                <option value="tic_preserving">tic_preserving</option>
+            </param>
+            <param argument="--mass-axis-type" type="select" label="Mass axis type" help="How bin widths scale with m/z: constant (uniform Da), linear_tof (√m/z), reflector_tof (m/z), tof (measured √(Am+Bm²) law), orbitrap (m/z^1.5), fticr (m/z²). auto detects the instrument.">
+                <option value="auto" selected="true">auto</option>
+                <option value="constant">constant</option>
+                <option value="linear_tof">linear_tof</option>
+                <option value="reflector_tof">reflector_tof</option>
+                <option value="tof">tof</option>
+                <option value="orbitrap">orbitrap</option>
+                <option value="fticr">fticr</option>
+            </param>
+            <param argument="--resample-bins" type="integer" optional="true" min="1" label="Number of bins" help="Fixed number of bins on the axis. Mutually exclusive with 'Bin width at reference m/z'."/>
+            <param argument="--resample-width-at-mz" type="float" optional="true" min="0.0" label="Bin width at reference m/z (Da)" help="Physics-based binning: the mass width in Da at the reference m/z. Mutually exclusive with 'Number of bins'."/>
+            <param argument="--resample-reference-mz" type="float" value="1000.0" min="0.0" label="Reference m/z" help="Reference m/z at which 'Bin width at reference m/z' is specified."/>
+            <param argument="--resample-min-mz" type="float" optional="true" min="0.0" label="Minimum m/z" help="Lower end of the mass window. Peaks outside the window are dropped, never folded into the edge bins."/>
+            <param argument="--resample-max-mz" type="float" optional="true" min="0.0" label="Maximum m/z" help="Upper end of the mass window. Peaks outside the window are dropped, never folded into the edge bins."/>
+        </section>
+        <section name="mobility" title="Ion mobility, MS/MS and spectrum type options" expanded="false" help="Only relevant for data that carries these dimensions, e.g. imzML written by timsTOF software. Options that a source does not use are logged as ignored.">
+            <param argument="--mobility-table" type="boolean" truevalue="--mobility-table" falsevalue="--no-mobility-table" checked="true" label="Write the mobility-resolved table" help="Also write a sibling table with one column per (m/z, ion mobility) pair, when the source shares one set of features across pixels (e.g. continuous imzML with a mobility array)."/>
+            <param argument="--mobility-heatmap" type="boolean" truevalue="--mobility-heatmap" falsevalue="--no-mobility-heatmap" checked="true" label="Store the mass-mobility heatmap" help="Store the mean mass-mobility frame of the whole image on the summed table as uns['mobility_heatmap']."/>
+            <param argument="--mobility-grid" type="boolean" truevalue="--mobility-grid" falsevalue="" checked="false" label="Bin mobility onto a common grid" help="When the source carries ion mobility per pixel rather than as a shared feature list (processed imzML, as written by TIMSCONVERT), bin the point cloud onto a common mobility grid and write the mobility-resolved sibling table. Produces a much larger table."/>
+            <param argument="--mobility-bins" type="integer" optional="true" min="1" label="Mobility grid channels" help="Mobility channels the grid divides the range into. Only used with 'Bin mobility onto a common grid'; by default the heatmap's own channels are reused."/>
+            <param argument="--mobility-min" type="float" optional="true" label="Mobility grid minimum" help="Lower edge of the mobility grid, in the axis unit (1/K0 for TIMS). Only used with 'Bin mobility onto a common grid'. Points below it are dropped."/>
+            <param argument="--mobility-max" type="float" optional="true" label="Mobility grid maximum" help="Upper edge of the mobility grid, in the axis unit (1/K0 for TIMS). Only used with 'Bin mobility onto a common grid'. Points above it are dropped."/>
+            <param argument="--msms-table" type="boolean" truevalue="--msms-table" falsevalue="--no-msms-table" checked="true" label="Write the demultiplexed MS/MS table" help="When the source isolates several precursors per pixel in disjoint mobility slices (PASEF, iprm-PASEF), also write them split apart as a sibling table: one block of fragment columns per precursor."/>
+            <param argument="--spectrum-type" type="select" label="Spectrum representation" help="Declare whether the spectra are profile or centroid data, instead of detecting it from the file. Use when a file declares the wrong representation: this changes the instrument detection, and with it the mass axis the data is resampled onto.">
+                <option value="auto" selected="true">auto</option>
+                <option value="profile">profile</option>
+                <option value="centroid">centroid</option>
+            </param>
+        </section>
+        <param name="produce_report" type="boolean" truevalue="true" falsevalue="false" checked="true" label="Produce an HTML report" help="A self-contained HTML page with the facts of the acquisition, the TIC image, the mean spectrum and ion images of the tallest peaks. Independent of the conversion result."/>
+    </inputs>
+    <outputs>
+        <data name="spatialdata_output" format="spatialdata.zip" from_work_dir="spatialdata.spatialdata.zip" label="${tool.name} on ${on_string}: SpatialData store"/>
+        <data name="report" format="html" from_work_dir="thyra_report.html" label="${tool.name} on ${on_string}: report">
+            <filter>produce_report</filter>
+        </data>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="2">
+            <param name="infile" value="" ftype="imzml">
+                <composite_data value="synthetic_brain.imzML"/>
+                <composite_data value="synthetic_brain.ibd"/>
+            </param>
+            <output name="spatialdata_output" ftype="spatialdata.zip">
+                <assert_contents>
+                    <has_size value="1702997" delta="50000"/>
+                    <has_archive_member path="spatialdata\.zarr/zarr\.json" n="1">
+                        <has_text text="spatialdata_attrs"/>
+                    </has_archive_member>
+                    <has_archive_member path="spatialdata\.zarr/images/msi_dataset_z0_tic/zarr\.json" n="1"/>
+                    <has_archive_member path="spatialdata\.zarr/shapes/msi_dataset_z0_pixels/shapes\.parquet" n="1"/>
+                    <has_archive_member path="spatialdata\.zarr/tables/msi_dataset_z0/zarr\.json" n="1">
+                        <has_text text="msi_dataset_z0_pixels"/>
+                    </has_archive_member>
+                    <has_archive_member path="spatialdata\.zarr/tables/msi_dataset_z0/X/zarr\.json" n="1"/>
+                    <has_archive_member path=".*zarr\.json" min="10"/>
+                </assert_contents>
+            </output>
+            <output name="report" file="thyra_report.html"/>
+            <assert_stdout>
+                <has_text text="Conversion completed successfully"/>
+            </assert_stdout>
+        </test>
+        <!-- Pixel size override: the two integer params are joined with x in the
+             command section. -->
+        <test expect_num_outputs="2">
+            <param name="infile" value="" ftype="imzml">
+                <composite_data value="synthetic_brain.imzML"/>
+                <composite_data value="synthetic_brain.ibd"/>
+            </param>
+            <conditional name="pixel_size_condi">
+                <param name="pixel_size" value="manual"/>
+                <param name="x" value="50"/>
+                <param name="y" value="50"/>
+            </conditional>
+            <output name="spatialdata_output" ftype="spatialdata.zip">
+                <assert_contents>
+                    <has_size value="1700095" delta="50000"/>
+                    <has_archive_member path="spatialdata\.zarr/zarr\.json" n="1">
+                        <has_text text="pixel_size_x_um"/>
+                    </has_archive_member>
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="Using user-specified pixel size: 50.0 um"/>
+            </assert_stdout>
+        </test>
+        <!-- Error condition: a threshold that empties every spectrum makes the
+             conversion refuse to write a store, with exit code 1. -->
+        <test expect_failure="true">
+            <param name="infile" value="" ftype="imzml">
+                <composite_data value="synthetic_brain.imzML"/>
+                <composite_data value="synthetic_brain.ibd"/>
+            </param>
+            <param name="intensity_threshold" value="1e12"/>
+            <assert_stdout>
+                <has_text text="no pixel carries a spectrum"/>
+            </assert_stdout>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+Thyra_ converts imaging mass spectrometry (MSI) data into one open format: the spectra, the ion mobility and the MS/MS. It reads the imzML your MALDI, DESI or ToF-SIMS instrument exports (from any vendor) and saves it as a SpatialData_ store, the open format of the scverse_ tools. Ion mobility and MS/MS are kept beside the spectra, not dropped.
+
+.. _Thyra: https://m4i-imaging-mass-spectrometry.github.io/thyra/
+.. _SpatialData: https://spatialdata.scverse.org/
+.. _scverse: https://scverse.org/
+
+**What you gain:** your data leaves the vendor format and can sit beside the microscopy and spatial transcriptomics data of the same tissue, in a format built to hold them together. In Python the store opens as an AnnData table, one row per pixel.
+
+Input
+-----
+
+The input is an imzML file with its binary ``.ibd`` partner. Bruker, Waters and PHI instruments must first export imzML from the vendor software. Continuous and processed imzML are both supported, as is imzML with an ion mobility array. Datasets larger than the available memory are handled: the conversion streams, and never holds the intensity matrix in RAM.
+
+Output
+------
+
+One ``spatialdata.zip`` dataset holding the converted store:
+
+- the spectrum of every pixel, on one shared m/z axis (an AnnData table, one row per pixel)
+- an image of the total ion current (TIC)
+- ion mobility and MS/MS tables, when the acquisition has them
+- a validated description of the acquisition
+
+The store can be used directly with the **SpatialData** tools in Galaxy (SpatialData Operations, and SpatialData Plot) and with the Galaxy **Squidpy** tools: pass the ``spatialdata.zip`` dataset to them as-is.
+
+If *Produce an HTML report* is on (default), a second output gives a self-contained HTML page about the store: the acquisition facts, the TIC image, the mean spectrum and ion images of the tallest peaks. The report reads only what it needs, and is a quick quality check before any analysis.
+
+Ion mobility and MS/MS
+----------------------
+
+For timsTOF data (PASEF, iprm-PASEF) and imzML with a mobility array, extra tables are written beside the main spectrum table:
+
+- by default each spectrum is summed over mobility, so every tool can read the main table;
+- the **mobility table** (one column per (m/z, 1/K0) pair) is written from continuous imzML with a mobility array, and from processed imzML with *Bin mobility onto a common grid*;
+- the **MS/MS table** splits PASEF and iprm-PASEF by precursor: one block of fragment columns per precursor, so every fragment has its own image.
+
+Downstream tools should recognise these tables by their columns (``"mobility" in var.columns``, ``"precursor_mz" in var.columns``), not by their names.
+
+Options
+-------
+
+- **Pixel size**: auto-detected when the metadata declares it. Set it explicitly when it is missing; pixels are square unless x and y differ.
+- **Intensity threshold**: drop peaks below a value before writing. Irreversible; a value that removes every peak fails the conversion.
+- **Process as 3D volume**: combine consecutive slices into one 3D table. Set the *Z spacing* (µm) when you know it — it cannot be detected from the data.
+- *Mass axis resampling options*: the instrument defaults are measured; the section is for the cases they cannot know about — a finer or coarser axis, a narrower mass window, or an axis law for an instrument Thyra could not identify.
+- *Ion mobility, MS/MS and spectrum type options*: control the extra tables and how the spectrum representation (profile vs. centroid) is declared.
+
+The command behind every option is documented in the `Thyra CLI reference`_.
+
+.. _Thyra CLI reference: https://m4i-imaging-mass-spectrometry.github.io/thyra/cli/
+    ]]></help>
+    <expand macro="citations"/>
+    <expand macro="creator"/>
+</tool>
