@@ -1,0 +1,165 @@
+<tool id="quantmsrescoring_spectrum2feature" name="quantms-rescoring spectrum2feature"
+    version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>add spectrum quality features to peptide-spectrum matches</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <required_files>
+        <include path="idparquet_bundle.py"/>
+    </required_files>
+    <version_command>python -c "from importlib.metadata import version; print(version('quantms-rescoring'))"</version_command>
+    <command detect_errors="aggressive"><![CDATA[
+@EXPORT_JOB_ENV@
+@STAGE_ENGINES@
+rescoring spectrum2feature
+@IDPARQUET_ARGS@
+    --mzml '$mzml'
+    --output output.idparquet
+    ]]></command>
+    <configfiles>
+        <inputs name="inputs" filename="inputs.json" data_style="staging_path_and_source_path"/>
+    </configfiles>
+    <inputs>
+        <repeat name="engines" title="Search engine identification" min="1">
+            <expand macro="idparquet_input"/>
+        </repeat>
+        <param argument="--mzml" type="data" format="mzml" label="Spectrum file"
+            help="The mzML file the PSMs were identified from. The metrics are computed from the peaks of each PSM's spectrum; PSMs whose spectrum is missing from this file are dropped."/>
+    </inputs>
+    <outputs>
+        <collection name="output" type="list" label="${tool.name} on ${on_string}: identification bundle with spectrum features">
+            <discover_datasets directory="output.idparquet" recurse="true" format="parquet"
+                pattern="(?P&lt;designation&gt;.*\.parquet)"/>
+        </collection>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <!-- discover_datasets orders elements by file name, so the assertions
+                 follow that order rather than the order of the tables. -->
+            <output_collection name="output" type="list" count="4">
+                <element name="protein_groups.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+                <element name="proteins.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="20000"/>
+                    </assert_contents>
+                </element>
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <!-- larger than the input bundle: every PSM gains four metavalues -->
+                        <has_size min="900000"/>
+                        <has_text text="Quantms:Snr"/>
+                    </assert_contents>
+                </element>
+                <element name="search_params.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="11000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="msgf.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="msgf.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="msgf.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="msgf.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="900000"/>
+                    </assert_contents>
+                </element>
+                <element name="search_params.parquet" ftype="parquet">
+                    <assert_contents>
+                        <!-- proves both bundles were merged, not just one -->
+                        <has_text text="quantms-consensus-rescoring"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_failure="true">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+## What it does
+
+Computes spectrum quality metrics for every peptide-spectrum match and adds them
+as metavalues to the PSM table of an OpenMS identification bundle:
+
+| Metavalue | Meaning |
+|---|---|
+| `Quantms:Snr` | signal-to-noise ratio: maximum peak intensity over the root-mean-square intensity |
+| `Quantms:SpectralEntropy` | entropy of the intensity distribution over all peaks |
+| `Quantms:FracTICinTop10Peaks` | fraction of the total ion current in the ten most intense peaks |
+| `Quantms:WeightedStdMz` | intensity-weighted standard deviation of the peak m/z values |
+
+The names are also registered in the `extra_features` entry of the search
+parameters, which is how the downstream Percolator step learns that these
+metavalues are features.
+
+These are spectrum-intrinsic values, so they distinguish good from poor spectra
+independently of the search engine's score.
+
+## Search engine identifications
+
+Add one entry per search engine whose identifications should be merged. The order
+does not matter: the merge priority (Comet, then MS-GF+, then Sage) is read from
+each bundle's `search_params.parquet`. Engines are merged; runs are not.
+
+## Identification bundle and spectrum file
+
+The bundle is a list collection of the four tables `psms.parquet`,
+`proteins.parquet`, `protein_groups.parquet` and `search_params.parquet`; all are
+required and validated before the tool runs. The mzML must be the file the PSMs
+were searched against — metrics are computed from the spectrum each PSM
+references, and a PSM without one is dropped.
+
+## Output
+
+The bundle with the same four tables, the PSM table extended by the four
+metavalues.
+    ]]></help>
+    <expand macro="citations"/>
+    <expand macro="creator"/>
+</tool>
