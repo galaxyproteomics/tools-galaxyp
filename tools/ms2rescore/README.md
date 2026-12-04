@@ -5,16 +5,28 @@ Galaxy's `ms2pip_models` tool data table. There is no download fallback in the
 wrapper: select the MS2PIP model bundle in the tool form, or deselect the MS2PIP
 feature generator.
 
-Add a tab-separated row containing a
-stable bundle ID, a display name, a bundle version, and an absolute directory
-path to the table's `ms2pip_models.loc` file. For example (columns are separated
+Provision bundles with the **MS2PIP models** data manager
+(`data_managers/data_manager_ms2pip_models`). It downloads the models for the
+ms2pip release installed alongside it, verifies every file against the SHA-1
+digests compiled into that release, and registers one bundle per model name. The
+wrapper only offers bundles whose `version` column matches the ms2pip series it
+pins (`@MS2PIP_VERSION@`), so the two cannot drift apart.
+
+Bundles can also be registered by hand. Add a tab-separated row to the table's
+`ms2pip_models.loc` with all seven columns. For example (columns are separated
 by tabs):
 
 ```text
-ms2pip-4.0.2-hcd-1	MS2PIP HCD bundle	1	/srv/galaxy/models/ms2pip-4.0.2-hcd-1
+ms2pip_4.2.0_HCD2021	MS2PIP HCD2021 (ms2pip 4.2.0)	4.2.0	HCD2021	model_20210416_HCD2021_B.xgboost,model_20210416_HCD2021_Y.xgboost	c086c599f618b199bbb36e2411701fb2866b24c8,22a5a137e29e69fa6d4320ed7d701b61cbdc4fcf	/srv/galaxy/data/ms2pip/ms2pip_4.2.0_HCD2021
 ```
 
-Populate the directory using the same MS2PIP dependency as the installed
+The columns are: stable bundle ID, display name, the ms2pip release that validated
+the files (`4.2`, or `4.2.0` for a three-component pin), the model name the bundle
+satisfies, the model file names, their SHA-1 digests in the same order, and an
+absolute directory path. The tool reads `models` and `path`; `files` and `sha1`
+make the row auditable.
+
+To build a bundle by hand, use the same ms2pip dependency as the installed
 MS2Rescore environment. For example, inside that environment:
 
 ```sh
@@ -49,8 +61,8 @@ it here: on a linked bundle a mismatch corrupts the shared copy rather than just
 the job.
 
 Use a distinct stable bundle ID when the model set or dependency version changes.
-The bundle does not supply DeepLC models. Manual administration is supported; no
-data manager is supplied.
+The bundle does not supply DeepLC models; DeepLC ships its weights in the wheel, so
+no provisioning is needed for it.
 
 ## Tests
 
