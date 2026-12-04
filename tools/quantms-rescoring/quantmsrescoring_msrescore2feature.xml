@@ -7,6 +7,7 @@
     <expand macro="requirements"/>
     <required_files>
         <include path="idparquet_bundle.py"/>
+        <include path="model_weights.py"/>
     </required_files>
     <version_command>python -c "from importlib.metadata import version; print(version('quantms-rescoring'))"</version_command>
     <command detect_errors="aggressive"><![CDATA[
@@ -15,6 +16,9 @@
 python '$__tool_directory__/idparquet_bundle.py' stage-models models
     --ms2pip '$ms2pip_bundle.fields.path'
     --alphapeptdeep '$alphapeptdeep_bundle.fields.path' &&
+#if $retrained_model
+python '$__tool_directory__/model_weights.py' to-pth '$retrained_model' models/retained_ms2.pth &&
+#end if
 rescoring msrescore2feature
 @IDPARQUET_ARGS@
     --mzml '$mzml'
@@ -37,7 +41,6 @@ rescoring msrescore2feature
     --transfer_learning
     --transfer_learning_test_ratio $transfer.transfer_learning_test_ratio
     --epoch_to_train_ms2 $transfer.epoch_to_train_ms2
-    $transfer.save_retrain_model
 #end if
     --feature_generators '#for $generator in $feature_generators#$generator,#end for#'
     ]]></command>
@@ -59,6 +62,9 @@ rescoring msrescore2feature
         </param>
         <expand macro="ms2pip_bundle_param"/>
         <expand macro="alphapeptdeep_bundle_param"/>
+        <param name="retrained_model" type="data" format="safetensors" optional="true"
+            label="Fine-tuned MS2 model"
+            help="Weights produced by the transfer learning tool. They override the pretrained AlphaPeptDeep MS2 model. Stored as safetensors and converted to the PyTorch format AlphaPeptDeep loads while staging."/>
         <section name="prediction" title="Prediction settings" expanded="false">
             <param argument="--ms2_tolerance" type="float" value="0.05" min="0" label="Fragment mass tolerance"
                 help="Tolerance used to match predicted to observed fragments. A restrictive value for coarsely annotated data makes the tool look for a different model."/>
@@ -95,10 +101,12 @@ rescoring msrescore2feature
             </param>
             <when value="no"/>
             <when value="yes">
+                <!-- save_retrain_model is not offered: alphapeptdeep.py:552 calls
+                     model_weights.save_ms2_model() without the save_model_dir argument
+                     that ms2_model_manager.py:347 requires, so it raises TypeError.
+                     Models are saved by the transfer learning tool instead. -->
                 <param argument="--transfer_learning_test_ratio" type="float" value="0.3" min="0" max="1" label="Fraction of PSMs held out for the model comparison"/>
                 <param argument="--epoch_to_train_ms2" type="integer" value="20" min="1" label="Training epochs"/>
-                <param argument="--save_retrain_model" type="boolean" truevalue="--save_retrain_model" falsevalue="" checked="false"
-                    label="Save the retrained AlphaPeptDeep model"/>
             </when>
         </conditional>
     </inputs>
@@ -175,6 +183,32 @@ rescoring msrescore2feature
                 <element name="search_params.parquet" ftype="parquet">
                     <assert_contents>
                         <has_size min="12000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_num_outputs="1">
+            <!-- a fine-tuned model is converted to the PyTorch format while staging.
+                 The weights are a stub and never loaded, because only DeepLC runs. -->
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <param name="feature_generators" value="deeplc"/>
+            <param name="ms2pip_bundle" value="fixture"/>
+            <param name="alphapeptdeep_bundle" value="fixture"/>
+            <param name="retrained_model" value="tiny_model.safetensors" ftype="safetensors"/>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="950000"/>
                     </assert_contents>
                 </element>
             </output_collection>
