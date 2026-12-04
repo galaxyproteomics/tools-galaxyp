@@ -48,6 +48,27 @@ independent runs belongs in separate invocations, not in one job.
 
 `sage2feature` is the exception: it takes a single bundle.
 
+## Not wrapped: sage2feature
+
+`sage2feature` fails on every real bundle in quantms-rescoring 0.0.25, so there is
+no wrapper. Upstream reads the search parameters as if `sp_metavalues` were a
+dict, but `ParquetReader` returns a numpy array of metavalue dicts, and the
+resulting `IndexError` is not in the `except (KeyError, AttributeError,
+RuntimeError)` list:
+
+```sh
+rescoring sage2feature --idparquet comet.idparquet --output_dir out \
+    --feat_file sage_feature_names.tsv
+# IndexError: only integers, slices ... are valid indices
+#   at quantmsrescore/sage_feature.py:53
+```
+
+`quantmsrescore/snr.py:150-172` has the loop-based version that works, so the fix
+is a straight port. Upstream had one (`17a7f9e6 fixed`) and reverted it the same
+day (`dc01531c revert`). The command only merges feature names from a TSV into
+`search_params.parquet`, so no test data is missing on our side — only a working
+upstream implementation.
+
 ## Models
 
 Not yet used by the tools in this suite (`msrescore2feature` and
