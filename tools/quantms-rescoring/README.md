@@ -48,6 +48,28 @@ independent runs belongs in separate invocations, not in one job.
 
 `sage2feature` is the exception: it takes a single bundle.
 
+## Model weights at rest
+
+Fine-tuned MS2 weights travel through Galaxy as **safetensors**, not as PyTorch
+checkpoints: Galaxy has a safetensors datatype and none for `.pth`, and loading a
+`.pth` executes a pickle. `model_weights.py` converts at the job boundary,
+because AlphaPeptDeep can only load a PyTorch file (`MS2ModelManager` globs
+`<model_dir>/*ms2.pth`). Both directions are safe: writing PyTorch means
+`torch.save`, which runs nothing from its argument, and reading it goes through
+`torch.load(..., weights_only=True)`.
+
+Two things to know about the weights. `ModelInterface.save` writes five files
+(`retained_ms2.pth` plus `.txt`, `.model.py`, `.model_const.yaml`,
+`.param.yaml`), but the consumer reads only the weights, so the metadata is
+dropped. And the load uses `load_state_dict(strict=False)`, so a checkpoint that
+does not match the architecture loads partially and only logs a warning.
+
+`msrescore2feature` therefore accepts a fine-tuned model as a safetensors dataset
+and stages it as `models/retained_ms2.pth`. `--save_retrain_model` is not
+offered: `alphapeptdeep.py:552` calls `model_weights.save_ms2_model()` without the
+`save_model_dir` argument that `ms2_model_manager.py:347` requires, so it raises
+`TypeError`. Fine-tuned models come from the transfer learning tool.
+
 ## Not wrapped: sage2feature
 
 `sage2feature` fails on every real bundle in quantms-rescoring 0.0.25, so there is
