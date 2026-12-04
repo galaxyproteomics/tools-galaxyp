@@ -15,6 +15,12 @@ Two commands, because a run has two shapes:
 ``stage``
     one bundle, for the tools whose ``--idparquet`` is not repeatable.
 
+``stage-models``
+    link the model bundles the tools read into one directory. Both MS2PIP and
+    AlphaPeptDeep models go into the single ``--ms2_model_dir`` the CLIs accept,
+    and MS2ModelManager looks for ``<dir>/pretrained_models_v3.zip`` beside the
+    MS2PIP ``*.xgboost`` files.
+
 ``stage-engines``
     one bundle per search engine, for the tools that merge several engines'
     identifications (``--idparquet`` is repeatable there). Bundles are staged as
@@ -75,6 +81,25 @@ def stage_bundle(entries, target, label):
         fail(f"{label}: incomplete bundle, missing: {', '.join(missing)}")
 
 
+def stage_models(ms2pip_bundle, alphapeptdeep_bundle, target):
+    """Link every model file of both bundles into one directory.
+
+    Links, not copies: a bundle can be close to a gigabyte, and the data manager
+    guarantees the files are the ones the pinned release validates, which is what
+    makes linking safe (MS2PIP repairs a mismatching model in place, which would
+    otherwise write through the link).
+    """
+    os.makedirs(target, exist_ok=True)
+    for bundle in (ms2pip_bundle, alphapeptdeep_bundle):
+        if not os.path.isdir(bundle):
+            fail(f"model bundle '{bundle}' is missing or not a directory")
+        names = sorted(os.listdir(bundle))
+        if not names:
+            fail(f"model bundle '{bundle}' is empty")
+        for name in names:
+            os.symlink(os.path.join(bundle, name), os.path.join(target, name))
+
+
 def read_inputs(inputs_path):
     with open(inputs_path, encoding="utf-8") as handle:
         return json.load(handle)
@@ -110,8 +135,17 @@ def main():
     engines_parser.add_argument("inputs", help="Galaxy inputs configfile (JSON)")
     engines_parser.add_argument("target", help="Directory to create the bundles in")
 
+    models_parser = sub.add_parser(
+        "stage-models", help="Link the model bundles into one directory"
+    )
+    models_parser.add_argument("target", help="Directory to create")
+    models_parser.add_argument("--ms2pip", required=True, help="MS2PIP bundle directory")
+    models_parser.add_argument("--alphapeptdeep", required=True, help="AlphaPeptDeep bundle directory")
+
     args = parser.parse_args()
-    if args.command == "stage":
+    if args.command == "stage-models":
+        stage_models(args.ms2pip, args.alphapeptdeep, args.target)
+    elif args.command == "stage":
         stage(args.inputs, args.target)
     else:
         stage_engines(args.inputs, args.target)

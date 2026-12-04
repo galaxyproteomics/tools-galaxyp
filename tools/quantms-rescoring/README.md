@@ -94,6 +94,22 @@ the data manager records; keep it equal to the token in
 
 ## Tests
 
+The model-dependent options are exercised by tests that are committed commented
+out, because the models cannot be committed (MS2PIP TMT is 5.6 MB, AlphaPeptDeep
+28.7 MB) and CI must not download them. The instructions are in the comment above
+them. Use the **TMT** MS2PIP model for these fixtures: they are TMT labelled, and
+HCD2021 correlates at 0.32, which the built-in validation correctly rejects —
+leaving a green run with no features added.
+
+That behaviour is worth knowing independently of the tests: a poorly fitting
+model is skipped rather than fatal, so a successful job does not prove features
+were added. The tool help says so.
+
+Assertions are sizes only. The Parquet writer compresses with snappy, so a text
+assertion such as `has_text` passes or fails by luck, and when it fails Galaxy
+dumps the whole binary file into the test report.
+
+
 `psm_feature_clean` is tested with the upstream fixtures: the Comet and MS-GF+
 bundles of the TMT *Erwinia* test data and its 78 MB mzML. Those are large for a
 Galaxy test directory; shrinking them is pending work. Assertions are structural
