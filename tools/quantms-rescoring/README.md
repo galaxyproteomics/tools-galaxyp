@@ -37,18 +37,51 @@ wrappers use for their bundle outputs. The quantms-rescoring CLIs take a
 directory, so `idparquet_bundle.py stage` rebuilds one from the collection and
 rejects collections that are incomplete, misnamed, oversized or duplicated.
 
+## Search engine identifications
+
+The tools whose `--idparquet` is repeatable take a `<repeat>` with one bundle per
+search engine, and pass one flag per staged bundle. Order does not matter: the
+merge priority (Comet, then MS-GF+, then Sage) is read from each bundle's
+`search_params.parquet`, and a merged run is marked by renaming the search engine
+to `quantms-consensus-rescoring`. Engines are merged; runs are not, so a batch of
+independent runs belongs in separate invocations, not in one job.
+
+`sage2feature` is the exception: it takes a single bundle.
+
 ## Models
 
-Model provisioning is not wired up yet. The tools that need models
-(`msrescore2feature`, `transfer_learning`) are not in this suite at the time of
-writing; the plan is to reuse the `ms2pip_models` data manager and add one for
-AlphaPeptDeep models, as done for the MS2Rescore wrapper. DeepLC ships its
-weights inside the package, so it needs no data manager.
+Not yet used by the tools in this suite (`msrescore2feature` and
+`transfer_learning` are pending), but the provisioning is decided:
+
+| Model | Weights | Data manager |
+|---|---|---|
+| DeepLC 3.1.13 | inside the wheel (`deeplc/mods/*.keras`) | none needed |
+| MS2PIP 4.2.0 | downloaded; digests compiled into `ms2pip.constants.MODELS` | `data_manager_ms2pip_models` (shared with the MS2Rescore wrapper) |
+| AlphaPeptDeep 1.4.1 | downloaded; **no published checksum** | `data_manager_alphapeptdeep_models` |
+
+AlphaPeptDeep is the odd one out: the image ships no weights (only IM2Deep ships
+`.ckpt` files, and those belong to ms2rescore's ion-mobility generator), and
+peptdeep fetches `pretrained_models_v3.zip` from a mutable release tag without
+publishing a digest. The data manager therefore checks the archive layout — the
+four `generic/*.pth` members that `ModelManager.load_installed_models` loads, of
+which `generic/ms2.pth` is also peptdeep's own `is_model_zip` marker — and records
+the observed SHA-256 for audit.
+
+The model tools must filter their bundle select on `@PEPTDEEP_VERSION@`, which
+the data manager records; keep it equal to the token in
+`data_manager_alphapeptdeep_models`.
 
 ## Tests
 
-`psm_feature_clean` is tested with the upstream fixtures: the Comet bundle of the
-TMT *Erwinia* test data and its 78 MB mzML. Those are large for a Galaxy test
-directory; shrinking them is pending work. Assertions are structural (table sizes
-and presence), because the writer inserts a fresh `uuid` and `creation_date` into
-the Parquet footer, which makes byte comparison meaningless.
+`psm_feature_clean` is tested with the upstream fixtures: the Comet and MS-GF+
+bundles of the TMT *Erwinia* test data and its 78 MB mzML. Those are large for a
+Galaxy test directory; shrinking them is pending work. Assertions are structural
+(table sizes and presence), because the writer inserts a fresh `uuid` and
+`creation_date` into the Parquet footer, which makes byte comparison meaningless.
+
+Three tests: one engine, two engines (asserting the merge marker
+`quantms-consensus-rescoring` in `search_params.parquet`), and an incomplete
+bundle, which must fail. Row counts were checked against the upstream expected
+bundle for the single-engine case (5586 PSMs, 2426 proteins, 0 protein groups, 1
+search parameter row — identical) and for the merged case the upstream regression
+property holds: 7676 PSMs, no infinite scores.
