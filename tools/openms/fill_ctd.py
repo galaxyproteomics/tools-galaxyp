@@ -241,5 +241,15 @@ for p in model.get_parameters():
         v = getFromDict(args, p.get_lineage(name_only=True))
         if v in [[], ""]:
             setInDict(args, p.get_lineage(name_only=True), p.default)
+    elif p.type in (int, float) and not (p.default is None or type(p.default) is _Null):
+        # Optional numeric parameters arrive here as "" when they were left
+        # empty in the form (see _json_object_hook: None -> "").  Writing ""
+        # into the CTD makes OpenMS parse an active filter value (e.g. 0)
+        # instead of disabling the filter, silently dropping identifications
+        # (e.g. IDFilter -score:protein).  Restore the CTD default, which for
+        # the "NAN to disable" style parameters is NaN.
+        v = getFromDict(args, p.get_lineage(name_only=True))
+        if v == "":
+            setInDict(args, p.get_lineage(name_only=True), p.default)
 
 model.write_ctd(output_ctd, arg_dict=args)
