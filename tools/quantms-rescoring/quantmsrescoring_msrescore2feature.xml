@@ -1,0 +1,336 @@
+<tool id="quantmsrescoring_msrescore2feature" name="quantms-rescoring msrescore2feature"
+    version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>annotate PSMs with predicted and observed rescoring features</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <required_files>
+        <include path="idparquet_bundle.py"/>
+    </required_files>
+    <version_command>python -c "from importlib.metadata import version; print(version('quantms-rescoring'))"</version_command>
+    <command detect_errors="aggressive"><![CDATA[
+@EXPORT_JOB_ENV@
+@STAGE_ENGINES@
+python '$__tool_directory__/idparquet_bundle.py' stage-models models
+    --ms2pip '$ms2pip_bundle.fields.path'
+    --alphapeptdeep '$alphapeptdeep_bundle.fields.path' &&
+rescoring msrescore2feature
+@IDPARQUET_ARGS@
+    --mzml '$mzml'
+    --output output.idparquet
+    --ms2_model_dir models
+    --ms2_model '$ms2pip_bundle.fields.models'
+    --processes "\${GALAXY_SLOTS:-1}"
+    --ms2_tolerance $prediction.ms2_tolerance
+    --ms2_tolerance_unit '$prediction.ms2_tolerance_unit'
+    --calibration_set_size $prediction.calibration_set_size
+    --valid_correlations_size $prediction.valid_correlations_size
+    $model_selection.force_model
+    $model_selection.find_best_model
+    $model_selection.skip_deeplc_retrain
+    $model_selection.consider_modloss
+#if str($feature_selection.only_features).strip()
+    --only_features '$feature_selection.only_features'
+#end if
+#if str($transfer.enabled) == "yes"
+    --transfer_learning
+    --transfer_learning_test_ratio $transfer.transfer_learning_test_ratio
+    --epoch_to_train_ms2 $transfer.epoch_to_train_ms2
+    $transfer.save_retrain_model
+#end if
+    --feature_generators '#for $generator in $feature_generators#$generator,#end for#'
+    ]]></command>
+    <configfiles>
+        <inputs name="inputs" filename="inputs.json" data_style="staging_path_and_source_path"/>
+    </configfiles>
+    <inputs>
+        <repeat name="engines" title="Search engine identification" min="1">
+            <expand macro="idparquet_input"/>
+        </repeat>
+        <param argument="--mzml" type="data" format="mzml" label="Spectrum file"
+            help="The mzML file the PSMs were identified from."/>
+        <param name="feature_generators" type="select" multiple="true" label="Feature generators"
+            help="What should annotate the PSMs. MS2PIP predicts fragment intensities, DeepLC retention times, AlphaPeptDeep both; at least one is required. MS2PIP and AlphaPeptDeep need a model bundle, DeepLC ships its models.">
+            <option value="ms2pip" selected="true">MS2PIP predicted fragment intensities</option>
+            <option value="deeplc" selected="true">DeepLC predicted retention times</option>
+            <option value="alphapeptdeep">AlphaPeptDeep predicted fragment intensities and retention times</option>
+            <validator type="no_options" message="Select at least one feature generator"/>
+        </param>
+        <expand macro="ms2pip_bundle_param"/>
+        <expand macro="alphapeptdeep_bundle_param"/>
+        <section name="prediction" title="Prediction settings" expanded="false">
+            <param argument="--ms2_tolerance" type="float" value="0.05" min="0" label="Fragment mass tolerance"
+                help="Tolerance used to match predicted to observed fragments. A restrictive value for coarsely annotated data makes the tool look for a different model."/>
+            <param argument="--ms2_tolerance_unit" type="select" label="Fragment mass tolerance unit">
+                <option value="Da">Da</option>
+                <option value="ppm">ppm</option>
+            </param>
+            <param argument="--calibration_set_size" type="float" value="0.2" min="0.001" max="1" label="Fraction of target PSMs used for calibration and retraining"/>
+            <param argument="--valid_correlations_size" type="float" value="0.7" min="0" max="1" label="Fraction of PSMs that must correlate for a model to be accepted"
+                help="Below this fraction the selected MS2PIP or AlphaPeptDeep model is rejected, and a better one is searched for or the features are skipped."/>
+        </section>
+        <section name="model_selection" title="Model handling" expanded="false">
+            <param argument="--force_model" type="boolean" truevalue="--force_model" falsevalue="" checked="false"
+                label="Use the selected MS2PIP model without evaluating alternatives"/>
+            <param argument="--find_best_model" type="boolean" truevalue="--find_best_model" falsevalue="" checked="false"
+                label="Search for the best performing MS2PIP model"/>
+            <param argument="--skip_deeplc_retrain" type="boolean" truevalue="--skip_deeplc_retrain" falsevalue="" checked="false"
+                label="Do not retrain the DeepLC model"/>
+            <param argument="--consider_modloss" type="boolean" truevalue="--consider_modloss" falsevalue="" checked="false"
+                label="Consider modification-loss ions"
+                help="Mostly useful for phosphopeptide MS2 prediction."/>
+        </section>
+        <section name="feature_selection" title="Feature selection" expanded="false">
+            <param argument="--only_features" type="text" value="" label="Only compute these features"
+                help="Comma-separated feature names, for example rt_diff,predicted_retention_time_best,dotprod. Leave empty for all features of the selected generators.">
+                <validator type="regex" message="Use letters, digits, and _ : . , - only">^[A-Za-z0-9_:.,-]*$</validator>
+            </param>
+        </section>
+        <conditional name="transfer">
+            <param name="enabled" type="select" label="Transfer learning"
+                help="Fine-tune the AlphaPeptDeep MS2 model on this dataset and benchmark it against the pretrained one. The evaluation needs AlphaPeptDeep among the feature generators.">
+                <option value="no" selected="true">No</option>
+                <option value="yes">Yes: fine-tune on this dataset</option>
+            </param>
+            <when value="no"/>
+            <when value="yes">
+                <param argument="--transfer_learning_test_ratio" type="float" value="0.3" min="0" max="1" label="Fraction of PSMs held out for the model comparison"/>
+                <param argument="--epoch_to_train_ms2" type="integer" value="20" min="1" label="Training epochs"/>
+                <param argument="--save_retrain_model" type="boolean" truevalue="--save_retrain_model" falsevalue="" checked="false"
+                    label="Save the retrained AlphaPeptDeep model"/>
+            </when>
+        </conditional>
+    </inputs>
+    <outputs>
+        <collection name="output" type="list" label="${tool.name} on ${on_string}: annotated identification bundle">
+            <discover_datasets directory="output.idparquet" recurse="true" format="parquet"
+                pattern="(?P&lt;designation&gt;.*\.parquet)"/>
+        </collection>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <param name="feature_generators" value="deeplc"/>
+            <param name="ms2pip_bundle" value="fixture"/>
+            <param name="alphapeptdeep_bundle" value="fixture"/>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <!-- 1041057 bytes with the DeepLC features added (813857 before).
+                             Size only: snappy compression makes text assertions a lottery
+                             and dumps the whole file into the report when they miss. -->
+                        <has_size min="950000"/>
+                    </assert_contents>
+                </element>
+                <element name="search_params.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="10000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="msgf.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="msgf.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="msgf.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="msgf.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <param name="feature_generators" value="deeplc"/>
+            <param name="ms2pip_bundle" value="fixture"/>
+            <param name="alphapeptdeep_bundle" value="fixture"/>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <!-- merged: 2217380 bytes, against 1041057 for comet alone -->
+                        <has_size min="1800000"/>
+                    </assert_contents>
+                </element>
+                <element name="search_params.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="12000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_failure="true">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <param name="feature_generators" value="deeplc"/>
+            <param name="ms2pip_bundle" value="fixture"/>
+            <param name="alphapeptdeep_bundle" value="fixture"/>
+        </test>
+        <!-- Real-model tests, disabled: the models cannot be committed and CI must
+             not download them. To run them locally: install the MS2PIP model with
+             the "MS2PIP models" data manager, choose TMT, and point the tmt row in
+             test-data/ms2pip_models.loc at the resulting bundle directory; symlink
+             the AlphaPeptDeep archive as pretrained_models_v3.zip into
+             test-data/alphapeptdeep-model-bundle-real/.
+
+             Use the TMT model for this data, not HCD2021: the fixtures are TMT
+             labelled, so HCD2021 correlates at 0.32 and the built-in validation
+             rejects it (correctly), leaving the run green with no features added.
+             The force_model switch skips the alternative-model search and makes
+             the test minutes rather than an hour.
+
+             Then uncomment this block. The data table rows are already in
+             test-data/*.loc and are harmless while unused.
+
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <param name="feature_generators" value="ms2pip"/>
+            <param name="model_selection|force_model" value="true"/>
+            <param name="ms2pip_bundle" value="tmt"/>
+            <param name="alphapeptdeep_bundle" value="generic"/>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="800000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <param name="feature_generators" value="alphapeptdeep"/>
+            <param name="model_selection|force_model" value="true"/>
+            <param name="ms2pip_bundle" value="tmt"/>
+            <param name="alphapeptdeep_bundle" value="generic"/>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="800000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        -->
+    </tests>
+    <help format="markdown"><![CDATA[
+## What it does
+
+Adds the rescoring features to every peptide-spectrum match of an OpenMS
+identification bundle, so that a downstream Percolator step can separate targets
+from decoys better than the search engine's score alone:
+
+- **MS2PIP** predicts fragment intensities and correlates them with the observed
+  spectrum. The model is chosen by the model bundle and its quality is validated;
+  if it correlates too poorly the tool searches for a better model instead of
+  using it.
+- **DeepLC** predicts retention times, retrains itself on the run and adds the
+  difference between predicted and observed retention time.
+- **AlphaPeptDeep** predicts both fragment intensities and retention times, and
+  can be fine-tuned on the dataset itself (transfer learning).
+
+The feature names are registered in the `extra_features` entry of the search
+parameters, where Percolator looks for them.
+
+## Models
+
+Both model bundles are required and there is no download fallback: an
+administrator installs them with the `MS2PIP models` and `AlphaPeptDeep models`
+data managers. Only bundles installed for the library release this wrapper ships
+are listed (ms2pip @MS2PIP_VERSION@, peptdeep @PEPTDEEP_VERSION@), because ms2pip
+validates its files against digests compiled into that release.
+
+The MS2PIP model follows from the bundle, so there is no separate model choice.
+If you only want DeepLC, the bundles are still required by the form but unused.
+
+## Models that do not fit the data
+
+The tool validates a model against the data before using it: if the predicted and
+observed fragments correlate too poorly, it searches for a better model and, if
+that fails too, writes the bundle **without** the MS2PIP or AlphaPeptDeep features
+and reports the failure only in the log. A green job therefore does not prove the
+features were added. Check the log for "model validation failed", and make sure
+the model matches the labelling chemistry: TMT-labelled data needs the TMT model,
+where HCD2021 correlates at 0.32 and is correctly rejected.
+
+## Feature generators
+
+Select one or more. DeepLC ships its models, MS2PIP and AlphaPeptDeep need a
+bundle. At least one generator is required.
+
+## Transfer learning
+
+Fine-tunes the AlphaPeptDeep MS2 model on the PSMs of this dataset and keeps it
+only if it beats the pretrained model on held-out PSMs. It needs AlphaPeptDeep
+among the generators, and it is substantially slower.
+
+## Search engine identifications
+
+Add one entry per search engine whose identifications should be merged; the
+priority (Comet, then MS-GF+, then Sage) is read from each bundle. Engines are
+merged, runs are not.
+
+## Output
+
+The same four tables with the feature metavalues added to the PSM table.
+
+## Not exposed
+
+`--spectrum_id_pattern` and `--psm_id_pattern` keep their defaults, which match
+every spectrum identifier. They are regexes that would have to reach the shell as
+free text; add them with a validator if a dataset needs them.
+    ]]></help>
+    <expand macro="citations">
+        <citation type="doi">10.1021/acs.jproteome.3c00785</citation>
+        <citation type="doi">10.1093/nar/gkad335</citation>
+        <citation type="doi">10.1038/s41592-021-01301-5</citation>
+        <citation type="doi">10.1038/s41467-022-34904-3</citation>
+    </expand>
+    <expand macro="creator"/>
+</tool>
