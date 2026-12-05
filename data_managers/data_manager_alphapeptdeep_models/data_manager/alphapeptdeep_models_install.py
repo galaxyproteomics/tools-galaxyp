@@ -14,6 +14,7 @@ in the data table so a bundle stays auditable after the tag moves.
 import argparse
 import hashlib
 import json
+import re
 import sys
 import urllib.request
 import zipfile
@@ -24,6 +25,10 @@ __version__ = "1.0.0"
 # peptdeep's default, from constants/default_settings.yaml ("model_url").
 MODEL_URL = "https://github.com/MannLabs/alphapeptdeep/releases/download/pre-trained-models/pretrained_models_v3.zip"
 ZIP_NAME = "pretrained_models_v3.zip"
+#: The weight set has its own version (v3 above), independent of the peptdeep
+#: release that loads it. Consumers key on this one: a new archive may change the
+#: layout, a peptdeep patch release does not.
+MODEL_VERSION = re.search(r"pretrained_models_(.+)\.zip", ZIP_NAME).group(1)
 
 # The four members ModelManager.load_installed_models loads; generic/ms2.pth is
 # also the marker peptdeep's is_model_zip() tests for.
@@ -107,9 +112,10 @@ def main():
         "data_tables": {
             "alphapeptdeep_models": [
                 {
-                    "value": f"alphapeptdeep_{version}_generic",
-                    "name": f"AlphaPeptDeep generic models (peptdeep {version})",
-                    "version": version,
+                    "value": f"alphapeptdeep_{MODEL_VERSION}_generic_{version}",
+                    "name": f"AlphaPeptDeep generic models {MODEL_VERSION} (peptdeep {version})",
+                    "model_version": MODEL_VERSION,
+                    "peptdeep_version": version,
                     "files": ",".join(MODEL_FILES),
                     "sha256": sha256(target),
                     "url": MODEL_URL,

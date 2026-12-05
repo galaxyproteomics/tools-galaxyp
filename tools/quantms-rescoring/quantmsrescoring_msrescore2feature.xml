@@ -14,26 +14,25 @@
 @EXPORT_JOB_ENV@
 @STAGE_ENGINES@
 python '$__tool_directory__/idparquet_bundle.py' stage-models models
-    --ms2pip '$ms2pip_bundle.fields.path'
-    --alphapeptdeep '$alphapeptdeep_bundle.fields.path' &&
-#if $retrained_model
-python '$__tool_directory__/model_weights.py' to-pth '$retrained_model' models/retained_ms2.pth &&
+    --ms2pip '$ms2pip.ms2pip_bundle.fields.path'
+    --alphapeptdeep '$alphapeptdeep.alphapeptdeep_bundle.fields.path' &&
+#if $alphapeptdeep.retrained_model
+python '$__tool_directory__/model_weights.py' to-pth '$alphapeptdeep.retrained_model' models/retained_ms2.pth &&
 #end if
 rescoring msrescore2feature
 @IDPARQUET_ARGS@
     --mzml '$mzml'
     --output output.idparquet
     --ms2_model_dir models
-    --ms2_model '$ms2pip_bundle.fields.models'
+    --ms2_model '$ms2pip.ms2pip_bundle.fields.models'
     --processes "\${GALAXY_SLOTS:-1}"
-    --ms2_tolerance $prediction.ms2_tolerance
-    --ms2_tolerance_unit '$prediction.ms2_tolerance_unit'
-    --calibration_set_size $prediction.calibration_set_size
+@CMD_MS2_TOLERANCE@
+    --calibration_set_size $deeplc.calibration_set_size
     --valid_correlations_size $prediction.valid_correlations_size
-    $model_selection.force_model
-    $model_selection.find_best_model
-    $model_selection.skip_deeplc_retrain
-    $model_selection.consider_modloss
+    $ms2pip.force_model
+    $ms2pip.find_best_model
+    $deeplc.skip_deeplc_retrain
+    $alphapeptdeep.consider_modloss
 #if str($feature_selection.only_features).strip()
     --only_features '$feature_selection.only_features'
 #end if
@@ -53,39 +52,51 @@ rescoring msrescore2feature
         </repeat>
         <param argument="--mzml" type="data" format="mzml" label="Spectrum file"
             help="The mzML file the PSMs were identified from."/>
-        <param name="feature_generators" type="select" multiple="true" label="Feature generators"
+        <param name="feature_generators" type="select" multiple="true" optional="false" label="Feature generators"
             help="What should annotate the PSMs. MS2PIP predicts fragment intensities, DeepLC retention times, AlphaPeptDeep both; at least one is required. MS2PIP and AlphaPeptDeep need a model bundle, DeepLC ships its models.">
             <option value="ms2pip" selected="true">MS2PIP predicted fragment intensities</option>
             <option value="deeplc" selected="true">DeepLC predicted retention times</option>
             <option value="alphapeptdeep">AlphaPeptDeep predicted fragment intensities and retention times</option>
-            <validator type="no_options" message="Select at least one feature generator"/>
         </param>
-        <expand macro="ms2pip_bundle_param"/>
-        <expand macro="alphapeptdeep_bundle_param"/>
-        <param name="retrained_model" type="data" format="safetensors" optional="true"
-            label="Fine-tuned MS2 model"
-            help="Weights produced by the transfer learning tool. They override the pretrained AlphaPeptDeep MS2 model. Stored as safetensors and converted to the PyTorch format AlphaPeptDeep loads while staging."/>
-        <section name="prediction" title="Prediction settings" expanded="false">
-            <param argument="--ms2_tolerance" type="float" value="0.05" min="0" label="Fragment mass tolerance"
-                help="Tolerance used to match predicted to observed fragments. A restrictive value for coarsely annotated data makes the tool look for a different model."/>
-            <param argument="--ms2_tolerance_unit" type="select" label="Fragment mass tolerance unit">
-                <option value="Da">Da</option>
-                <option value="ppm">ppm</option>
-            </param>
-            <param argument="--calibration_set_size" type="float" value="0.2" min="0.001" max="1" label="Fraction of target PSMs used for calibration and retraining"/>
-            <param argument="--valid_correlations_size" type="float" value="0.7" min="0" max="1" label="Fraction of PSMs that must correlate for a model to be accepted"
-                help="Below this fraction the selected MS2PIP or AlphaPeptDeep model is rejected, and a better one is searched for or the features are skipped."/>
-        </section>
-        <section name="model_selection" title="Model handling" expanded="false">
+        <!-- Galaxy has no conditional that switches on several values of a
+             multi-select, so the generator options are grouped into sections named
+             after the generator instead; the tool only uses what is selected. -->
+        <section name="ms2pip" title="MS2PIP" expanded="true">
+            <expand macro="ms2pip_bundle_param"/>
             <param argument="--force_model" type="boolean" truevalue="--force_model" falsevalue="" checked="false"
                 label="Use the selected MS2PIP model without evaluating alternatives"/>
             <param argument="--find_best_model" type="boolean" truevalue="--find_best_model" falsevalue="" checked="false"
                 label="Search for the best performing MS2PIP model"/>
+        </section>
+        <section name="deeplc" title="DeepLC" expanded="true">
+            <expand macro="calibration_set_size_param"/>
             <param argument="--skip_deeplc_retrain" type="boolean" truevalue="--skip_deeplc_retrain" falsevalue="" checked="false"
                 label="Do not retrain the DeepLC model"/>
-            <param argument="--consider_modloss" type="boolean" truevalue="--consider_modloss" falsevalue="" checked="false"
-                label="Consider modification-loss ions"
-                help="Mostly useful for phosphopeptide MS2 prediction."/>
+        </section>
+        <section name="alphapeptdeep" title="AlphaPeptDeep" expanded="false">
+            <expand macro="alphapeptdeep_bundle_param"/>
+            <param name="retrained_model" type="data" format="safetensors" optional="true"
+                label="Fine-tuned MS2 model"
+                help="Weights produced by the transfer learning tool. They override the pretrained AlphaPeptDeep MS2 model. Stored as safetensors and converted to the PyTorch format AlphaPeptDeep loads while staging."/>
+            <expand macro="consider_modloss_param"/>
+            <conditional name="transfer">
+                <param name="enabled" type="select" label="Transfer learning"
+                    help="Fine-tune the AlphaPeptDeep MS2 model on this dataset and benchmark it against the pretrained one. The evaluation needs AlphaPeptDeep among the feature generators.">
+                    <option value="no" selected="true">No</option>
+                    <option value="yes">Yes: fine-tune on this dataset</option>
+                </param>
+                <when value="no"/>
+                <when value="yes">
+                    <param argument="--transfer_learning_test_ratio" type="float" value="0.3" min="0" max="1" label="Fraction of PSMs held out for the model comparison"/>
+                    <param argument="--epoch_to_train_ms2" type="integer" value="20" min="1" label="Training epochs"/>
+                </when>
+            </conditional>
+        </section>
+        <section name="prediction" title="Prediction settings shared by MS2PIP and AlphaPeptDeep" expanded="false">
+            <expand macro="ms2_tolerance_param"/>
+            <expand macro="ms2_tolerance_unit_param"/>
+            <param argument="--valid_correlations_size" type="float" value="0.7" min="0" max="1" label="Fraction of PSMs that must correlate for a model to be accepted"
+                help="Below this fraction the selected MS2PIP or AlphaPeptDeep model is rejected, and a better one is searched for or the features are skipped. 0 accepts any model."/>
         </section>
         <section name="feature_selection" title="Feature selection" expanded="false">
             <param argument="--only_features" type="text" value="" label="Only compute these features"
@@ -93,27 +104,11 @@ rescoring msrescore2feature
                 <validator type="regex" message="Use letters, digits, and _ : . , - only">^[A-Za-z0-9_:.,-]*$</validator>
             </param>
         </section>
-        <conditional name="transfer">
-            <param name="enabled" type="select" label="Transfer learning"
-                help="Fine-tune the AlphaPeptDeep MS2 model on this dataset and benchmark it against the pretrained one. The evaluation needs AlphaPeptDeep among the feature generators.">
-                <option value="no" selected="true">No</option>
-                <option value="yes">Yes: fine-tune on this dataset</option>
-            </param>
-            <when value="no"/>
-            <when value="yes">
-                <!-- save_retrain_model is not offered: alphapeptdeep.py:552 calls
-                     model_weights.save_ms2_model() without the save_model_dir argument
-                     that ms2_model_manager.py:347 requires, so it raises TypeError.
-                     Models are saved by the transfer learning tool instead. -->
-                <param argument="--transfer_learning_test_ratio" type="float" value="0.3" min="0" max="1" label="Fraction of PSMs held out for the model comparison"/>
-                <param argument="--epoch_to_train_ms2" type="integer" value="20" min="1" label="Training epochs"/>
-            </when>
-        </conditional>
     </inputs>
     <outputs>
         <collection name="output" type="list" label="${tool.name} on ${on_string}: annotated identification bundle">
             <discover_datasets directory="output.idparquet" recurse="true" format="parquet"
-                pattern="(?P&lt;designation&gt;.*\.parquet)"/>
+                pattern="(?P&lt;designation&gt;.*)"/>
         </collection>
     </outputs>
     <tests>
@@ -130,8 +125,13 @@ rescoring msrescore2feature
             </repeat>
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="deeplc"/>
-            <param name="ms2pip_bundle" value="fixture"/>
-            <param name="alphapeptdeep_bundle" value="fixture"/>
+            <section name="ms2pip">
+                <param name="ms2pip_bundle" value="fixture"/>
+            </section>
+            <section name="alphapeptdeep">
+                <param name="alphapeptdeep_bundle" value="fixture"/>
+            </section>
+
             <output_collection name="output" type="list" count="4">
                 <element name="psms.parquet" ftype="parquet">
                     <assert_contents>
@@ -171,8 +171,13 @@ rescoring msrescore2feature
             </repeat>
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="deeplc"/>
-            <param name="ms2pip_bundle" value="fixture"/>
-            <param name="alphapeptdeep_bundle" value="fixture"/>
+            <section name="ms2pip">
+                <param name="ms2pip_bundle" value="fixture"/>
+            </section>
+            <section name="alphapeptdeep">
+                <param name="alphapeptdeep_bundle" value="fixture"/>
+            </section>
+
             <output_collection name="output" type="list" count="4">
                 <element name="psms.parquet" ftype="parquet">
                     <assert_contents>
@@ -202,9 +207,13 @@ rescoring msrescore2feature
             </repeat>
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="deeplc"/>
-            <param name="ms2pip_bundle" value="fixture"/>
-            <param name="alphapeptdeep_bundle" value="fixture"/>
-            <param name="retrained_model" value="tiny_model.safetensors" ftype="safetensors"/>
+            <section name="ms2pip">
+                <param name="ms2pip_bundle" value="fixture"/>
+            </section>
+            <section name="alphapeptdeep">
+                <param name="alphapeptdeep_bundle" value="fixture"/>
+                <param name="retrained_model" value="tiny_model.safetensors" ftype="safetensors"/>
+            </section>
             <output_collection name="output" type="list" count="4">
                 <element name="psms.parquet" ftype="parquet">
                     <assert_contents>
@@ -224,8 +233,13 @@ rescoring msrescore2feature
             </repeat>
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="deeplc"/>
-            <param name="ms2pip_bundle" value="fixture"/>
-            <param name="alphapeptdeep_bundle" value="fixture"/>
+            <section name="ms2pip">
+                <param name="ms2pip_bundle" value="fixture"/>
+            </section>
+            <section name="alphapeptdeep">
+                <param name="alphapeptdeep_bundle" value="fixture"/>
+            </section>
+
         </test>
         <!-- Real-model tests, disabled: the models cannot be committed and CI must
              not download them. To run them locally: install the MS2PIP model with
@@ -258,8 +272,13 @@ rescoring msrescore2feature
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="ms2pip"/>
             <param name="model_selection|force_model" value="true"/>
-            <param name="ms2pip_bundle" value="tmt"/>
-            <param name="alphapeptdeep_bundle" value="generic"/>
+            <section name="ms2pip">
+                <param name="ms2pip_bundle" value="tmt"/>
+            </section>
+            <section name="alphapeptdeep">
+                <param name="alphapeptdeep_bundle" value="generic"/>
+            </section>
+
             <output_collection name="output" type="list" count="4">
                 <element name="psms.parquet" ftype="parquet">
                     <assert_contents>
@@ -283,8 +302,13 @@ rescoring msrescore2feature
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="alphapeptdeep"/>
             <param name="model_selection|force_model" value="true"/>
-            <param name="ms2pip_bundle" value="tmt"/>
-            <param name="alphapeptdeep_bundle" value="generic"/>
+            <section name="ms2pip">
+                <param name="ms2pip_bundle" value="tmt"/>
+            </section>
+            <section name="alphapeptdeep">
+                <param name="alphapeptdeep_bundle" value="generic"/>
+            </section>
+
             <output_collection name="output" type="list" count="4">
                 <element name="psms.parquet" ftype="parquet">
                     <assert_contents>
