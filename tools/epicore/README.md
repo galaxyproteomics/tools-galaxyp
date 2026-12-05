@@ -24,6 +24,10 @@ Generated with `quay.io/biocontainers/epicore:0.1.7--pyhdfd78af_0`:
   protein is absent from the subset proteome (exercises epicore's documented
   peptide-removal path). Intensities and mz/rt/score values are representative
   placeholders.
+- `epicore_evidence_small.xlsx`: the same table as `epicore_evidence_small.tsv`,
+  converted cell-for-cell with openpyxl inside the pinned container; exercises the
+  xlsx evidence route (epicore selects the reader by file name extension). Verified
+  to produce a byte-identical mapping output to the tsv route.
 - `epicore_evidence_mismatch.tsv`: single peptide claimed for a protein that does not
   contain it (expected-failure test).
 - `pep_cores_mapping_default.tsv` / `pep_cores_mapping_nointensity.tsv`: pinned
