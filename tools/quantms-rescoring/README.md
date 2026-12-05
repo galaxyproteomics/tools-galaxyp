@@ -114,6 +114,31 @@ The model tools must filter their bundle select on `@PEPTDEEP_VERSION@`, which
 the data manager records; keep it equal to the token in
 `data_manager_alphapeptdeep_models`.
 
+## The transfer_learning tool
+
+Trains one model for one project and returns `retrained_model.safetensors`. It is
+the only tool whose spectra must be named to match: `transfer_learning` picks the
+mzML for each bundle by comparing `basename(reference_file_name)` from
+`psms.parquet`, which a Galaxy dataset name would never satisfy, so
+`idparquet_bundle.py stage-transfer` reads the reference names from the bundles and
+stages the spectrum file under that name. All bundles must refer to the same run,
+because the tool trains one model; that is checked while staging.
+
+The saved model is the **winner** of the comparison against the pretrained model,
+so without `--force_transfer_learning` it can be the pretrained weights.
+
+## Upstream safetensors support
+
+This suite keeps weights at rest as safetensors and converts at the job boundary
+because the image ships peptdeep 1.4.1, which only loads PyTorch checkpoints.
+`MannLabs/alphapeptdeep#290` adds safetensors loading and saving, safetensors
+members in the pretrained zips, `is_model_zip` accepting safetensors archives, and
+optional SHA256 verification. Once a release containing it reaches the image, the
+`to-pth` staging conversion in `msrescore2feature` becomes unnecessary, the
+AlphaPeptDeep data manager can validate a safetensors archive instead of the four
+`generic/*.pth` members, and the hash it records can be verified rather than only
+observed.
+
 ## Tests
 
 The model-dependent options are exercised by tests that are committed commented
