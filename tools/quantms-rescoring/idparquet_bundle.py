@@ -21,6 +21,11 @@ Two commands, because a run has two shapes:
     and MS2ModelManager looks for ``<dir>/pretrained_models_v3.zip`` beside the
     MS2PIP ``*.xgboost`` files.
 
+``stage-transfer``
+    bundles *and* spectra, for the one command that needs both: the spectra have to
+    appear under the file name the bundles refer to, because transfer_learning
+    matches them by `basename(reference_file_name)`.
+
 ``stage-engines``
     one bundle per search engine, for the tools that merge several engines'
     identifications (``--idparquet`` is repeatable there). Bundles are staged as
@@ -100,6 +105,47 @@ def stage_models(ms2pip_bundle, alphapeptdeep_bundle, target):
             os.symlink(os.path.join(bundle, name), os.path.join(target, name))
 
 
+def reference_file_name(bundle, label):
+    """The run name a bundle's PSMs point at, from psms.parquet."""
+    import pyarrow.parquet as pq
+
+    psms = pq.read_table(os.path.join(bundle, "psms.parquet"), columns=["reference_file_name"])
+    names = {os.path.basename(str(name)) for name in psms.column("reference_file_name").to_pylist()}
+    if not names:
+        fail(f"{label}: no reference_file_name in psms.parquet")
+    if len(names) > 1:
+        fail(f"{label}: PSMs refer to several runs ({', '.join(sorted(names))}); one run per job is supported")
+    return names.pop()
+
+
+def stage_transfer(inputs_path, engines_root, spectra_root):
+    """Stage the bundles and the spectrum file they are matched against."""
+    inputs = read_inputs(inputs_path)
+    stage_engines(inputs_path, engines_root)
+
+    labels = {}
+    for entry in sorted(os.listdir(engines_root)):
+        bundle = os.path.join(engines_root, entry)
+        labels[bundle] = reference_file_name(bundle, f"search engine {entry.split('.')[0]}")
+    names = set(labels.values())
+    if len(names) > 1:
+        fail(
+            "the bundles refer to different runs "
+            f"({', '.join(sorted(names))}); this tool trains one model, so submit "
+            "the identifications of a single run"
+        )
+    run_name = names.pop()
+
+    spectra = inputs["mzml"]
+    if isinstance(spectra, list):
+        if len(spectra) != 1:
+            fail(f"expected one spectrum file, got {len(spectra)}")
+        spectra = spectra[0]
+    os.makedirs(spectra_root, exist_ok=True)
+    os.symlink(spectra["source_path"], os.path.join(spectra_root, run_name))
+    print(f"Staged spectra for run '{run_name}'", file=sys.stderr)
+
+
 def read_inputs(inputs_path):
     with open(inputs_path, encoding="utf-8") as handle:
         return json.load(handle)
@@ -142,8 +188,17 @@ def main():
     models_parser.add_argument("--ms2pip", required=True, help="MS2PIP bundle directory")
     models_parser.add_argument("--alphapeptdeep", required=True, help="AlphaPeptDeep bundle directory")
 
+    transfer_parser = sub.add_parser(
+        "stage-transfer", help="Stage the bundles and the spectra they refer to"
+    )
+    transfer_parser.add_argument("inputs", help="Galaxy inputs configfile (JSON)")
+    transfer_parser.add_argument("engines", help="Directory to create the bundles in")
+    transfer_parser.add_argument("spectra", help="Directory to put the spectrum file in")
+
     args = parser.parse_args()
-    if args.command == "stage-models":
+    if args.command == "stage-transfer":
+        stage_transfer(args.inputs, args.engines, args.spectra)
+    elif args.command == "stage-models":
         stage_models(args.ms2pip, args.alphapeptdeep, args.target)
     elif args.command == "stage":
         stage(args.inputs, args.target)
