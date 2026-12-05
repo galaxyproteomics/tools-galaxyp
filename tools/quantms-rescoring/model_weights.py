@@ -11,6 +11,16 @@ Neither direction can execute code from the file being converted: writing
 PyTorch means `torch.save`, which serialises its argument and runs nothing from
 it, and reading PyTorch goes through `torch.load(..., weights_only=True)`, which
 refuses anything that is not a tensor or a primitive.
+
+Both conversions become obsolete once the image ships a peptdeep release that
+contains MannLabs/alphapeptdeep#290: it makes ModelInterface.load and save accept
+.safetensors (the format is chosen by suffix), resolves a safetensors member when
+a .pth path is asked for inside a zip, and lets is_model_zip accept safetensors
+archives. Dropping this script then needs two changes in quantms-rescoring, not
+only a newer image: MS2ModelManager discovers external models with
+glob("<model_dir>/*ms2.pth"), which silently ignores a .safetensors file and falls
+back to the pretrained archive, and save_ms2_model hardcodes "retained_ms2.pth", so
+the output format stays PyTorch even though the writer would honour the suffix.
 """
 
 import argparse
