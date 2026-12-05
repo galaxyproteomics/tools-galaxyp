@@ -13,13 +13,39 @@ which the wrapper exposes to easypqp through REDEEM_PRETRAINED_MODELS_DIR.
 
 import argparse
 import hashlib
+import http.client
 import io
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
 PREFIX = "pretrained_models/"
+
+DOWNLOAD_ATTEMPTS = 4
+
+
+def download(url: str, timeout: int) -> bytes:
+    """Download url with retries; transient network failures (TLS handshake
+    timeouts, dropped reads on the ~28 MiB archive) are common for jobs
+    without dedicated egress."""
+    last_error = None
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            return urllib.request.urlopen(url, timeout=timeout).read()
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as err:
+            last_error = err
+            print(
+                "Download attempt %d/%d failed: %s" % (attempt, DOWNLOAD_ATTEMPTS, err),
+                file=sys.stderr,
+            )
+            if attempt < DOWNLOAD_ATTEMPTS:
+                time.sleep(5 * attempt)
+    raise SystemExit(
+        "Downloading %s failed after %d attempts: %s" % (url, DOWNLOAD_ATTEMPTS, last_error)
+    )
 
 
 def extract(zf: zipfile.ZipFile, dest: str) -> int:
@@ -55,7 +81,7 @@ def main() -> int:
             count = extract(zf, args.dest)
     else:
         print("Downloading pretrained models from %s ..." % args.url)
-        data = urllib.request.urlopen(args.url, timeout=600).read()
+        data = download(args.url, timeout=600)
         digest = hashlib.sha256(data).hexdigest()
         if args.sha256 and digest != args.sha256:
             print(

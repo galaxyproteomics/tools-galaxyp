@@ -2,11 +2,25 @@
     <description>Predict a DIA spectral library from a protein FASTA with deep-learning models</description>
     <macros>
         <import>macros.xml</import>
+        <!-- Static GitHub release asset holding the pretrained deep-learning
+             models (rt_cnn_tf, ccs_cnn_tf, ms2_bert). The SHA-256 pin lets the
+             wrapper verify the download; the same file can be supplied as a
+             dataset instead of downloading it. -->
+        <token name="@MODELS_URL@">https://github.com/singjc/redeem/releases/download/v0.1.0-alpha/pretrained_models.zip</token>
+        <token name="@MODELS_SHA256@">15383eb3893814ae46f82b8b21877b54f3b89ca9bab211c419e32aff199aee64</token>
     </macros>
     <xrefs>
         <xref type="bio.tools">diaproteomics</xref>
     </xrefs>
-    <expand macro="requirements"/>
+    <!-- Container-only requirements (precedent: diann, msconvert): the
+         in-silico feature needs the easypqp_rs Rust backend, which no conda
+         package provides (the bioconda easypqp recipe does not include it),
+         so the official upstream image - which installs easypqp[all] - is
+         pinned by version tag. When upstream publishes a new release, bump
+         @TOOL_VERSION@ and the container tag together. -->
+    <requirements>
+        <container type="docker">grosenberger/easypqp:@TOOL_VERSION@</container>
+    </requirements>
     <version_command>easypqp --version</version_command>
     <!-- detect_errors is intentionally not "aggressive": easypqp-rs logs INFO
          lines to stderr on success, and prints a benign "skipping:
@@ -81,6 +95,14 @@ easypqp insilico-library
 #if $threads
     --threads $threads
 #end if
+    &&
+
+## The saved effective configuration: the easypqp_rs 0.1.9 backend of the
+## pinned image writes it as "easypqp_insilico.json" into the working
+## directory, while newer backends (0.1.13+, container tags 0.1.62+) write it
+## next to the output as "<output_file>.config.json". Collect whichever the
+## backend produced into the saved_config output.
+cp library.config.json saved_config.json 2>/dev/null || cp easypqp_insilico.json saved_config.json
     ]]></command>
     <inputs>
         <param name="fasta" type="data" format="fasta" label="Protein FASTA" help="Protein sequences to digest and predict. Peptides are generated with the trypsin/P settings below (individual-settings mode) or with the enzyme settings from the configuration JSON (config mode)."/>
@@ -146,9 +168,26 @@ easypqp insilico-library
         <data name="report" format="html" label="In-silico library report" from_work_dir="library.html">
             <filter>write_report</filter>
         </data>
-        <data name="saved_config" format="json" label="Saved run configuration" from_work_dir="library.config.json"/>
+        <data name="saved_config" format="json" label="Saved run configuration" from_work_dir="saved_config.json"/>
     </outputs>
     <tests>
+        <!-- Test data provenance: Q99536.fasta (the 512-byte human VAT-1
+             homolog test proteome) and Q99536_config.json (the upstream test
+             configuration: trypsin/P with length limits, QE instrument) are
+             the test fixtures of upstream easypqp-rs
+             (commit 8532591a3a7569082e6fd68b854adccdea9cd0d2).
+             Reproducibility of the predictions: the easypqp_rs 0.1.9 backend
+             shipped in the pinned 0.1.59 image predicts MS2 intensities
+             non-reproducibly from run to run (RT and CCS values are stable),
+             so borderline peptides can drop out of or re-enter the library;
+             repeated runs with identical inputs produced 943-967 library
+             lines across 13 individual-settings-mode runs, while all 5
+             JSON-configuration-mode runs stayed at 973 lines. Line counts are
+             therefore
+             asserted as ranges padded around the observed spread and
+             intensities are not asserted; the 0.1.13 backend of newer
+             upstream images is byte-deterministic, so pinning a newer
+             container tag would allow exact assertions again. -->
         <!-- Default settings (upstream defaults: charges 2,4; cid; b,y;
              6 transitions; timsTOF; NCE 20; decoys rev_) on the upstream
              easypqp-rs test proteome. -->
@@ -157,7 +196,7 @@ easypqp insilico-library
             <param name="models|source" value="download"/>
             <output name="library">
                 <assert_contents>
-                    <has_n_lines n="967"/>
+                    <has_n_lines min="925" max="985"/>
                     <has_n_columns n="29"/>
                     <has_text text="PrecursorMz"/>
                     <has_text text="ACGLNFADLMAR"/>
@@ -185,7 +224,7 @@ easypqp insilico-library
             <param name="mode|config" value="Q99536_config.json"/>
             <output name="library">
                 <assert_contents>
-                    <has_n_lines n="973"/>
+                    <has_n_lines min="961" max="985"/>
                     <has_n_columns n="29"/>
                     <has_text text="PrecursorMz"/>
                     <has_text text="rev_Q99536"/>
@@ -264,6 +303,14 @@ referenced by easypqp-rs.
   C as the only static modification, no variable modifications). Enzyme and
   modification settings are only configurable through the JSON route.
 - Parquet output is not offered; the library is always written as TSV.
+- On the pinned container (easypqp_rs 0.1.9 backend) the MS2 intensity
+  predictions are not reproducible run to run: predicted RT and CCS values
+  are stable, but intensities can vary by a few percent between runs, which
+  can add or drop individual borderline peptides from the library (13
+  repeated runs on the test proteome gave 943-967 library lines in
+  individual-settings mode). The 0.1.13 backend of newer upstream images
+  (container tags 0.1.62+) is byte-deterministic; bump the container tag
+  together with @TOOL_VERSION@ when upstream publishes it.
     ]]></help>
     <expand macro="citations"/>
 </tool>
