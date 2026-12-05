@@ -152,14 +152,18 @@ That behaviour is worth knowing independently of the tests: a poorly fitting
 model is skipped rather than fatal, so a successful job does not prove features
 were added. The tool help says so.
 
-Assertions are sizes only. The Parquet writer compresses with snappy, so a text
+Assertions are sizes only, measured against the small fixtures. The Parquet writer compresses with snappy, so a text
 assertion such as `has_text` passes or fails by luck, and when it fails Galaxy
 dumps the whole binary file into the test report.
 
 
-`psm_feature_clean` is tested with the upstream fixtures: the Comet and MS-GF+
-bundles of the TMT *Erwinia* test data and its 78 MB mzML. Those are large for a
-Galaxy test directory; shrinking them is pending work. Assertions are structural
+The fixtures are a **100-PSM subset** of the upstream TMT *Erwinia* test data:
+852 KB in total, of which 716 KB is the mzML, which holds exactly the spectra those
+PSMs reference. `test-data/build_fixtures.py` documents how they were derived from
+the upstream directories and regenerates them; the subset keeps the PSMs of both
+search engines for the same spectra, so the merge tests stay meaningful. Every PSM
+must still find its spectrum — otherwise the tools filter it out silently and the
+size assertions would pass on empty output. Assertions are structural
 (table sizes and presence), because the writer inserts a fresh `uuid` and
 `creation_date` into the Parquet footer, which makes byte comparison meaningless.
 
