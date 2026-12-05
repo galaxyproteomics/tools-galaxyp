@@ -1,0 +1,140 @@
+<tool id="quantmsrescoring_transfer_learning" name="quantms-rescoring transfer_learning"
+    version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>fine-tune the AlphaPeptDeep MS2 model on a project's identifications</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <required_files>
+        <include path="idparquet_bundle.py"/>
+        <include path="model_weights.py"/>
+    </required_files>
+    <version_command>python -c "from importlib.metadata import version; print(version('quantms-rescoring'))"</version_command>
+    <command detect_errors="aggressive"><![CDATA[
+@EXPORT_JOB_ENV@
+python '$__tool_directory__/idparquet_bundle.py' stage-transfer '$inputs' engines spectra &&
+python '$__tool_directory__/idparquet_bundle.py' stage-models models
+    --ms2pip '$ms2pip_bundle.fields.path'
+    --alphapeptdeep '$alphapeptdeep_bundle.fields.path' &&
+rescoring transfer_learning
+@IDPARQUET_ARGS@
+    --mzml spectra/*
+    --save_model_dir model
+    --ms2_model_dir models
+    --processes "\${GALAXY_SLOTS:-1}"
+@CMD_MS2_TOLERANCE@
+    --calibration_set_size $training.calibration_set_size
+    --transfer_learning_test_ratio $training.transfer_learning_test_ratio
+    --epoch_to_train_ms2 $training.epoch_to_train_ms2
+    $training.consider_modloss
+    $training.force_transfer_learning &&
+python '$__tool_directory__/model_weights.py' to-safetensors model/retained_ms2.pth '$retrained_model'
+    ]]></command>
+    <configfiles>
+        <inputs name="inputs" filename="inputs.json" data_style="staging_path_and_source_path"/>
+    </configfiles>
+    <inputs>
+        <repeat name="engines" title="Search engine identification" min="1">
+            <expand macro="idparquet_input"/>
+        </repeat>
+        <param argument="--mzml" type="data" format="mzml" label="Spectrum file"
+            help="The mzML file this run was searched against. All bundles must refer to the same run, because this tool trains one model for one project."/>
+        <expand macro="ms2pip_bundle_param"/>
+        <expand macro="alphapeptdeep_bundle_param"/>
+        <section name="training" title="Training settings" expanded="true">
+            <expand macro="calibration_set_size_param"/>
+            <param argument="--transfer_learning_test_ratio" type="float" value="0.4" min="0" max="1"
+                label="Fraction of the calibration set held out for the model comparison"/>
+            <param argument="--epoch_to_train_ms2" type="integer" value="20" min="1" label="Training epochs"/>
+            <expand macro="consider_modloss_param"/>
+            <param argument="--force_transfer_learning" type="boolean" truevalue="--force_transfer_learning" falsevalue="" checked="false"
+                label="Keep the fine-tuned model even if it does not beat the pretrained one"
+                help="Without this, the saved model is the winner of the comparison, so it may be the pretrained weights."/>
+        </section>
+        <section name="prediction" title="Annotation settings" expanded="false">
+            <expand macro="ms2_tolerance_param"/>
+            <expand macro="ms2_tolerance_unit_param"/>
+        </section>
+    </inputs>
+    <outputs>
+        <data name="retrained_model" format="safetensors" from_work_dir="retrained_model.safetensors"
+            label="${tool.name} on ${on_string}: fine-tuned MS2 model"/>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                        <element name="protein_groups.parquet" value="comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+                        <element name="search_params.parquet" value="comet.idparquet/search_params.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <param name="ms2pip_bundle" value="fixture"/>
+            <param name="alphapeptdeep_bundle" value="fixture"/>
+            <section name="training">
+                <param name="epoch_to_train_ms2" value="1"/>
+            </section>
+            <output name="retrained_model" ftype="safetensors">
+                <assert_contents>
+                    <has_size min="1000000"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_failure="true">
+            <repeat name="engines">
+                <param name="idparquet">
+                    <collection type="list">
+                        <element name="psms.parquet" value="comet.idparquet/psms.parquet" ftype="parquet"/>
+                        <element name="proteins.parquet" value="comet.idparquet/proteins.parquet" ftype="parquet"/>
+                    </collection>
+                </param>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <param name="ms2pip_bundle" value="fixture"/>
+            <param name="alphapeptdeep_bundle" value="fixture"/>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+## What it does
+
+Fine-tunes the AlphaPeptDeep MS2 intensity model on the PSMs of one project, and
+returns the weights as a safetensors dataset. Pass them to the feature annotation
+tool as "Fine-tuned MS2 model" to use a project-specific model instead of the
+pretrained one, for this and later runs of the same project.
+
+Fine-tuning is dataset-specific: the model is trained on the peptides and spectra
+of this identifications set.
+
+## Which model is saved
+
+The fine-tuned model is compared against the pretrained one on held-out PSMs, and
+the **winner** is written. Without "Keep the fine-tuned model even if it does not
+beat the pretrained one", the output can therefore be the pretrained weights —
+check the tool log, which names the model that was kept.
+
+## Inputs
+
+One identification bundle per search engine; they are merged, so the model sees the
+union of the engines' PSMs. All bundles must refer to the **same run**, and that run
+is the single spectrum file given here. The tool matches spectra to PSMs by the
+reference file name stored in the bundle, so the mzML is staged under that name.
+
+The MS2PIP and AlphaPeptDeep model bundles are required for the annotation step
+that ends the run; the annotation uses the fine-tuned model.
+
+## Output
+
+`retrained_model.safetensors` — the MS2 weights only. 
+    ]]></help>
+    <expand macro="citations">
+        <citation type="doi">10.1021/acs.jproteome.3c00785</citation>
+        <citation type="doi">10.1093/nar/gkad335</citation>
+        <citation type="doi">10.1038/s41592-021-01301-5</citation>
+        <citation type="doi">10.1038/s41467-022-34904-3</citation>
+    </expand>
+    <expand macro="creator"/>
+</tool>
