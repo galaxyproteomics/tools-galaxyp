@@ -105,6 +105,15 @@ def stage_models(ms2pip_bundle, alphapeptdeep_bundle, target):
             os.symlink(os.path.join(bundle, name), os.path.join(target, name))
 
 
+def engine_name(bundle):
+    """The search engine a staged bundle came from, from search_params.parquet."""
+    import pyarrow.parquet as pq
+
+    params = pq.read_table(os.path.join(bundle, "search_params.parquet"), columns=["search_engine"])
+    names = params.column("search_engine").to_pylist()
+    return names[0] if names else "unknown"
+
+
 def reference_file_name(bundle, label):
     """The run name a bundle's PSMs point at, from psms.parquet."""
     import pyarrow.parquet as pq
@@ -160,11 +169,11 @@ def stage_engines(inputs_path, target_root):
     if not engines:
         fail("no search engine identification given")
     for index, engine in enumerate(engines):
-        stage_bundle(
-            engine["idparquet"],
-            os.path.join(target_root, f"{index}.idparquet"),
-            f"search engine {index + 1}",
-        )
+        bundle = os.path.join(target_root, f"{index}.idparquet")
+        stage_bundle(engine["idparquet"], bundle, f"search engine {index + 1}")
+        # The directories are numbered, which is enough for the tools (they read
+        # the engine from search_params.parquet), but the log should name it.
+        print(f"search engine {index}: {engine_name(bundle)}", file=sys.stderr)
 
 
 def main():
