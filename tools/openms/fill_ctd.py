@@ -132,6 +132,55 @@ def fix_underscores(args):
 RETYPE = {"output-dir": "output-prefix"}
 
 
+def restore_defaults_for_empty_optionals(args, params):
+    """WORKAROUND(OpenMS): an empty optional numeric parameter becomes an
+    active filter value of 0.
+
+    WHAT: Galaxy sends JSON null for an optional numeric parameter that was
+    left empty in the form, and _json_object_hook below normalizes null to
+    "" - so the empty string reaches the CTD.  OpenMS' XML/CTD/INI loader
+    parses such a value as 0.0: XMLHandler::asDouble_ (and asFloat_) catch
+    the ConversionError of the empty string, log
+    'Double conversion error of ""' as a non-fatal error and return the
+    initialized 0.0 (OpenMS src/openms/include/OpenMS/FORMAT/HANDLERS/XMLHandler.h,
+    verified with 3.6.0 in quay.io/biocontainers/openms:3.6.0--hc52dbad_0;
+    as of 2026-12 the development branch is unchanged).  For the
+    "use 'NAN' to disable this filter" style parameters (e.g. IDFilter
+    -score:protein) the result is an active filter with threshold 0 that
+    silently drops identifications: a hit whose score is NaN or <= 0 does
+    not pass "better than 0", and unscored hits arrive as NaN.
+
+    Here the default of the parameter is restored instead, which for those
+    parameters is NaN, i.e. the filter is disabled - exactly what the tool
+    does when the parameter is not given at all.  For a fixed OpenMS this
+    converges to a no-op that writes what the fixed OpenMS writes.
+
+    WHEN/HOW to remove: check XMLHandler::asDouble_ (and asFloat_) of the
+    minimum OpenMS version the suite supports (macros.xml @TOOL_VERSION@).
+    While it turns empty values into 0.0, an empty value must not reach the
+    tool.  Empirical check in the container of that version:
+
+      IDFilter -write_ctd ./                        # default CTD
+      # set <ITEM name="protein" value=""/> (what this script writes
+      # without the workaround), then run against an idXML whose protein
+      # hit has score="nan": the hit must survive
+
+    The regression test in IDFilter.xml (search for "Regression test")
+    covers the data path guarded here (null -> "" -> default) end to end;
+    its fixture's protein scores are all > 0, so it stays green with and
+    without this function - it does not detect the regression itself.
+    """
+    for p in params:
+        if p.type not in (int, float) or p.default is None or type(p.default) is _Null:
+            continue
+        try:
+            v = getFromDict(args, p.get_lineage(name_only=True))
+        except KeyError:
+            continue
+        if v == "":
+            setInDict(args, p.get_lineage(name_only=True), p.default)
+
+
 def normalise_ctd_types(path):
     """Retype, and only as a last resort drop, CTD parameters of unknown type.
 
@@ -241,5 +290,7 @@ for p in model.get_parameters():
         v = getFromDict(args, p.get_lineage(name_only=True))
         if v in [[], ""]:
             setInDict(args, p.get_lineage(name_only=True), p.default)
+
+restore_defaults_for_empty_optionals(args, model.get_parameters())
 
 model.write_ctd(output_ctd, arg_dict=args)
