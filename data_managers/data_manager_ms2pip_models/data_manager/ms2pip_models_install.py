@@ -83,7 +83,8 @@ def main():
     parser.add_argument("--ms2pip-version", default=None,
                         help="Only used for the record; default: installed version.")
     parser.add_argument("--install-dir", required=True,
-                        help="Directory holding one model bundle per model name.")
+                        help="Directory holding one model bundle per model name: "
+                        "the output's extra_files_path, which Galaxy moves or bundles.")
     parser.add_argument("--out", required=True, help="data_manager_json output.")
     args = parser.parse_args()
 
@@ -117,7 +118,9 @@ def main():
                 "models": name,
                 "files": ",".join(filenames),
                 "sha1": ",".join(digests),
-                "path": str(bundle),
+                # Relative to --install-dir; data_manager_conf.xml resolves it against
+                # the output's extra_files_path.
+                "path": name,
             }
         )
         print(f"Installed {name}: {len(filenames)} file(s) in {bundle}", file=sys.stderr)
