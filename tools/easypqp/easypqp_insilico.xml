@@ -8,6 +8,12 @@
              dataset instead of downloading it. -->
         <token name="@MODELS_URL@">https://github.com/singjc/redeem/releases/download/v0.1.0-alpha/pretrained_models.zip</token>
         <token name="@MODELS_SHA256@">15383eb3893814ae46f82b8b21877b54f3b89ca9bab211c419e32aff199aee64</token>
+        <!-- AlphaPeptDeep weight set vendored in that archive. The RT/CCS
+             checkpoints are loaded with its .model_const.yaml files, so they are
+             one unit: the tool offers only bundles carrying this weight set.
+             Bump together with the container, whose easypqp-rs prescribes the
+             checkout names. -->
+        <token name="@ALPHAPEPTDEEP_MODEL_VERSION@">v3</token>
     </macros>
     <xrefs>
         <xref type="bio.tools">diaproteomics</xref>
@@ -28,23 +34,29 @@
          Every command is chained with "&&", so failures are still caught
          through the exit code. -->
     <command detect_errors="exit_code"><![CDATA[
-mkdir -p models mpl cache &&
+mkdir -p mpl cache &&
 export MPLCONFIGDIR=\$PWD/mpl &&
 export XDG_CACHE_HOME=\$PWD/cache &&
-export REDEEM_PRETRAINED_MODELS_DIR=\$PWD/models &&
 
 ## The pretrained deep-learning models (rt_cnn_tf, ccs_cnn_tf, ms2_bert) are
 ## not part of the container: EasyPQP would try to download them at run time,
-## but the downloader shipped in easypqp-rs fails silently and the tool then
-## aborts with "DL model parameters must be present". The wrapper therefore
-## provisions the models itself: either by extracting a user-supplied
-## pretrained_models.zip or by downloading the pinned release asset and
+## but redeem_properties returns REDEEM_PRETRAINED_MODELS_DIR as soon as it
+## exists, so the tool then aborts with "DL model parameters must be present".
+## The wrapper therefore provisions the models itself: from a bundle installed
+## by the EasyPQP models data manager, from a user-supplied
+## pretrained_models.zip, or by downloading the pinned release asset and
 ## verifying its SHA-256 before extraction.
+#if $models.source == "datamanager"
+ln -s '$models.bundle.fields.path' models &&
+#else
+mkdir -p models &&
 #if $models.source == "zip"
 python3 '$__tool_directory__/extract_models.py' --zip '$models.zip' &&
 #else
 python3 '$__tool_directory__/extract_models.py' --url '@MODELS_URL@' --sha256 '@MODELS_SHA256@' &&
 #end if
+#end if
+export REDEEM_PRETRAINED_MODELS_DIR=\$PWD/models &&
 
 ln -s '$fasta' input.fasta &&
 
@@ -107,10 +119,20 @@ cp library.config.json saved_config.json 2>/dev/null || cp easypqp_insilico.json
     <inputs>
         <param name="fasta" type="data" format="fasta" label="Protein FASTA" help="Protein sequences to digest and predict. Peptides are generated with the trypsin/P settings below (individual-settings mode) or with the enzyme settings from the configuration JSON (config mode)."/>
         <conditional name="models">
-            <param name="source" type="select" label="Pretrained model source" help="The tool predicts RT, ion mobility (CCS), and MS2 intensities with pretrained deep-learning models. The models are not shipped with the container: either let the wrapper download the pinned models archive (~28 MiB, requires internet access from the job), or upload the same archive once and reuse it (recommended for deployments without job egress).">
-                <option value="download" selected="true">Download pinned models archive at run time</option>
+            <param name="source" type="select" label="Pretrained model source" help="The tool predicts RT, ion mobility (CCS), and MS2 intensities with pretrained deep-learning models. The models are not shipped with the container: install them once with the EasyPQP models data manager (preferred), upload the same archive once and reuse it, or let each job download the pinned archive (~28 MiB, requires internet access from the job).">
+                <option value="datamanager">Installed by the EasyPQP models data manager</option>
                 <option value="zip">Extract from an uploaded pretrained_models.zip</option>
+                <option value="download" selected="true">Download pinned models archive at run time</option>
             </param>
+            <when value="datamanager">
+                <param name="bundle" type="select" label="EasyPQP model bundle" help="One run of the data manager installs both model families: the ReDeeM RT/CCS checkpoints and the AlphaPeptDeep MS2 model with the architecture constants all three are loaded with. Bundles are filtered to the AlphaPeptDeep weight set this tool version was built for.">
+                    <options from_data_table="easypqp_models">
+                        <filter type="static_value" column="alphapeptdeep_model_version" value="@ALPHAPEPTDEEP_MODEL_VERSION@"/>
+                        <filter type="sort_by" column="name"/>
+                    </options>
+                    <validator type="no_options" message="No EasyPQP model bundle is installed. Install the 'EasyPQP models' data manager, or pick one of the other model sources."/>
+                </param>
+            </when>
             <when value="download"/>
             <when value="zip">
                 <param name="zip" type="data" format="zip" label="pretrained_models.zip" help="The pretrained models archive from https://github.com/singjc/redeem/releases/download/v0.1.0-alpha/pretrained_models.zip (SHA-256 15383eb3893814ae46f82b8b21877b54f3b89ca9bab211c419e32aff199aee64). Upload it once and reuse the dataset for all in-silico library jobs."/>
@@ -260,14 +282,27 @@ results instead).
 
 **Pretrained models**
 
-The prediction models are not shipped with the container. The wrapper
-provisions them before each run, either by downloading the pinned models
-archive (https://github.com/singjc/redeem/releases/download/v0.1.0-alpha/pretrained_models.zip,
-~28 MiB, SHA-256 verified) or by extracting an uploaded copy of the same
-archive. Choose the upload route if your Galaxy jobs have no internet access.
-The models are retrieved from the
-`singjc/redeem <https://github.com/singjc/redeem>`_ v0.1.0-alpha release
-referenced by easypqp-rs.
+The prediction models are not shipped with the container, and the downloader in
+``redeem_properties`` cannot provision them for a job: it returns
+``REDEEM_PRETRAINED_MODELS_DIR`` as soon as that directory exists, so it never
+checks (or fetches) what is inside. Pick one of three routes:
+
+- *Installed by the EasyPQP models data manager* (recommended): an administrator
+  runs the data manager once, and no job reaches the network.
+- *Extract from an uploaded pretrained_models.zip*: upload
+  `pretrained_models.zip <https://github.com/singjc/redeem/releases/download/v0.1.0-alpha/pretrained_models.zip>`_
+  once and reuse the dataset.
+- *Download pinned models archive at run time*: each job downloads the same
+  archive (~28 MiB, SHA-256 verified), which needs internet access from the job.
+
+The models come from the `singjc/redeem <https://github.com/singjc/redeem>`_
+v0.1.0-alpha release referenced by easypqp-rs. That archive holds two model
+families, and the loader pairs them: the RT and CCS checkpoints are ReDeeM's own
+(architectures ``rt_cnn_tf`` and ``ccs_cnn_tf``), while the MS2 model and the
+``.model_const.yaml`` architecture constants that all three are loaded with are
+AlphaPeptDeep's generic models. Reusing the models therefore means reusing a
+bundle of both; the data manager verifies the pair and records the two versions
+separately.
 
 **Output files**
 

@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Provision the pretrained deep-learning models for EasyPQP In-silico Library.
 
+Fallback route for deployments without the EasyPQP models data manager: the
+tool's preferred model source is a bundle installed by data_manager_easypqp_models.
+
 The prediction models (rt_cnn_tf, ccs_cnn_tf, ms2_bert) are not shipped with
-the container: EasyPQP would download them at run time, but the downloader
-built into easypqp-rs fails silently (the error is swallowed and the tool
-aborts with "DL model parameters must be present"). This script provisions
-the models instead, either by extracting an uploaded pretrained_models.zip or
-by downloading the pinned release archive and verifying its SHA-256 before
-extraction. The models are extracted into the directory given with --dest,
-which the wrapper exposes to easypqp through REDEEM_PRETRAINED_MODELS_DIR.
+the container: EasyPQP would download them at run time, but redeem_properties
+returns REDEEM_PRETRAINED_MODELS_DIR as soon as that directory exists, without
+checking its contents, and the tool then aborts with "DL model parameters must
+be present". This script provisions the models instead, either by extracting an
+uploaded pretrained_models.zip or by downloading the pinned release archive and
+verifying its SHA-256 before extraction. The models are extracted into the
+directory given with --dest, which the wrapper exposes to easypqp through
+REDEEM_PRETRAINED_MODELS_DIR.
 """
 
 import argparse

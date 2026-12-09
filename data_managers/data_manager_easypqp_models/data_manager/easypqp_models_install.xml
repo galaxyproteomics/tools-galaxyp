@@ -1,0 +1,116 @@
+<tool id="data_manager_easypqp_models" name="EasyPQP models"
+    version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" tool_type="manage_data" profile="@PROFILE@">
+    <description>download and install the EasyPQP in-silico prediction models</description>
+    <macros>
+        <token name="@TOOL_VERSION@">1.0.0</token>
+        <token name="@VERSION_SUFFIX@">0</token>
+        <token name="@PROFILE@">24.2</token>
+        <!-- The ReDeeM release the loader pins, and the AlphaPeptDeep weight set
+             its archive vendors. Both are recorded in the data table; consumers
+             filter on them because a checkpoint and its constants file are one
+             loadable unit. -->
+        <token name="@REDEEM_VERSION@">0.1.0-alpha</token>
+        <token name="@ALPHAPEPTDEEP_MODEL_VERSION@">v3</token>
+    </macros>
+    <requirements>
+        <requirement type="package" version="3.12">python</requirement>
+    </requirements>
+    <version_command>python -c "import sys; print(sys.version_info[0], sys.version_info[1], sep='.')"</version_command>
+    <command detect_errors="exit_code"><![CDATA[
+python '$__tool_directory__/easypqp_models_install.py'
+    --install-dir 'bundle'
+    --out '$out_file'
+    #if str($alphapeptdeep_bundle).strip()
+    --alphapeptdeep-bundle '$alphapeptdeep_bundle'
+    #end if
+    $force
+    ]]></command>
+    <inputs>
+        <param name="alphapeptdeep_bundle" type="text" optional="true" value=""
+            label="Reuse an installed AlphaPeptDeep bundle"
+            help="Optional. The model archive vendors a copy of the AlphaPeptDeep generic models, byte-identical to the ones the AlphaPeptDeep data manager installs. Give the directory of such a bundle here (for example /srv/galaxy/data/alphapeptdeep/alphapeptdeep_v3_generic_1.4.1, as listed under Admin -&gt; Local data) to hardlink those files instead of storing a second copy; an archive that is still zipped is verified but cannot be linked. The files are compared with the model archive and a bundle from another weight set is rejected rather than mixed. Leave empty to use the vendored copy."/>
+        <param name="force" type="boolean" checked="false" truevalue="--force" falsevalue=""
+            label="Re-download the model archive"
+            help="The archive is verified against a pinned SHA-256, so a cached copy is reused. Tick this to refresh the bundle (about 28 MB) after the download went stale."/>
+    </inputs>
+    <outputs>
+        <data name="out_file" format="data_manager_json" label="${tool.name}"/>
+    </outputs>
+    <tests>
+        <!-- Downloads the ~28 MB release asset; there is no smaller origin for
+             the ReDeeM checkpoints. -->
+        <test expect_num_outputs="1">
+            <param name="force" value="false"/>
+            <output name="out_file">
+                <assert_contents>
+                    <has_text text="data_tables"/>
+                    <has_text text="easypqp_models"/>
+                    <has_text text="easypqp_redeem_@REDEEM_VERSION@_@ALPHAPEPTDEEP_MODEL_VERSION@"/>
+                    <has_text text="redeem_version"/>
+                    <has_text text="alphapeptdeep_model_version"/>
+                    <has_text text="20251205_100_epochs_min_max_rt_cnn_tf.safetensors"/>
+                    <has_text text="alphapeptdeep/generic/ms2.pth.model_const.yaml"/>
+                    <has_text text="vendored"/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- A wrong link source must fail before downloading anything. -->
+        <test expect_failure="true">
+            <param name="alphapeptdeep_bundle" value="/nonexistent/alphapeptdeep/bundle"/>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+## What it does
+
+Installs the pretrained models `easypqp insilico-library` needs and registers
+them in the `easypqp_models` data table, so that the EasyPQP In-silico Library
+tool does not reach the network at run time.
+
+The tools cannot fetch the models themselves: `redeem_properties`, which
+`easypqp-rs` uses for property prediction, returns the existing
+`REDEEM_PRETRAINED_MODELS_DIR` without checking it, so a job only ever sees a
+directory that is already populated correctly.
+
+## Why one bundle and not two
+
+Two model families meet in one directory, and the loader pairs them by file:
+
+| file | role | origin |
+|---|---|---|
+| `redeem/20251205_100_epochs_min_max_rt_cnn_tf.safetensors` | RT | ReDeeM |
+| `redeem/20251205_500_epochs_early_stopped_100_min_max_ccs_cnn_tf.safetensors` | CCS (timsTOF) | ReDeeM |
+| `alphapeptdeep/generic/ms2.pth` | MS2 | AlphaPeptDeep |
+| `alphapeptdeep/generic/{rt,ccs,ms2}.pth.model_const.yaml` | architecture constants | AlphaPeptDeep |
+
+The constants are inputs to the ReDeeM checkpoints as much as to the MS2 model,
+so a ReDeeM checkpoint is only valid together with the AlphaPeptDeep weight set
+it was trained against. That is why the bundle carries both, why the AlphaPeptDeep
+copy is verified against the archive, and why the table records the two versions
+separately: `redeem_version` and `alphapeptdeep_model_version`.
+
+The archive's `alphapeptdeep/` subtree is byte-identical to AlphaPeptDeep's
+`pretrained_models_v3.zip`, which the AlphaPeptDeep data manager installs for the
+quantms-rescoring tools. Fill in **Reuse an installed AlphaPeptDeep bundle** to
+reuse that copy: the 20 files are compared byte for byte, then hardlinked, so the
+bundle adds only the ~6 MB of ReDeeM checkpoints. That data manager keeps its
+archive zipped, in which case the files are verified but the copies stay separate.
+
+## Validation
+
+The archive is the released asset of a versioned ReDeeM tag, so a SHA-256 exists
+and is enforced on every install. After extraction the six files the loader opens
+are required to be present, and with a link source every linked file is verified
+against the same member of the archive.
+
+## Versioning
+
+`redeem_version` is the ReDeeM release (`v0.1.0-alpha`); `alphapeptdeep_model_version`
+is the AlphaPeptDeep weight set vendored in it (`v3`). The EasyPQP In-silico
+Library tool offers only bundles whose `alphapeptdeep_model_version` is the one
+it was built for, because newer constants can silently change predictions made
+by an older checkpoint.
+    ]]></help>
+    <citations>
+        <citation type="doi">10.1021/acs.jproteome.1c00123</citation>
+    </citations>
+</tool>
