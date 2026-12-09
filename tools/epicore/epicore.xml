@@ -18,7 +18,13 @@
     #set $evidence_ext = $evidence_file.ext
 #end if
 ln -s '$evidence_file' 'epicore_evidence.${evidence_ext}' &&
-ln -s '$reference_proteome' 'epicore_reference_proteome.fa' &&
+## epicore reads the reference proteome with Bio.SeqIO from a plain file handle, so a
+## gzip-compressed FASTA is decompressed first.
+#if $reference_proteome.is_of_type('fasta.gz')
+    gunzip -c '$reference_proteome' > 'epicore_reference_proteome.fa' &&
+#else
+    ln -s '$reference_proteome' 'epicore_reference_proteome.fa' &&
+#end if
 epicore --reference_proteome 'epicore_reference_proteome.fa' --out_dir '.' generate-epicore-csv
     --seq_column '${seq_column}'
     --protacc_column '${protacc_column}'
@@ -37,7 +43,7 @@ epicore --reference_proteome 'epicore_reference_proteome.fa' --out_dir '.' gener
     ]]></command>
     <inputs>
         <param argument="--evidence_file" type="data" format="tabular,tsv,csv,xlsx" label="Evidence table with peptide identifications" help="Search engine or FDR-filtered peptide table, e.g. the mhcquant TextExporter output. Must contain a peptide sequence column and a protein accession column; csv, tsv and xlsx are supported by epicore. Peptides mapping to several proteins list all accessions in one cell, separated by the value delimiter."/>
-        <param argument="--reference_proteome" type="data" format="fasta" label="Reference proteome FASTA" help="Proteome used for the peptide identification. It must contain every protein accession listed in the evidence table. Peptides whose accessions are missing from this FASTA are removed from the analysis; a peptide that does not occur in the protein of its accession aborts the run."/>
+        <param argument="--reference_proteome" type="data" format="fasta,fasta.gz" label="Reference proteome FASTA" help="Proteome used for the peptide identification. It must contain every protein accession listed in the evidence table. Peptides whose accessions are missing from this FASTA are removed from the analysis; a peptide that does not occur in the protein of its accession aborts the run."/>
         <param argument="--seq_column" type="text" value="sequence" label="Peptide sequence column header" help="Header of the evidence table column that contains the peptide sequences. Column name of the mhcquant TextExporter output: 'sequence'.">
             <validator type="empty_field" message="A peptide sequence column header is required by epicore"/>
             <sanitizer>
@@ -160,6 +166,22 @@ epicore --reference_proteome 'epicore_reference_proteome.fa' --out_dir '.' gener
                 </assert_contents>
             </output>
         </test>
+        <!-- gzip-compressed reference proteome: the wrapper decompresses it because
+             epicore reads the FASTA through Bio.SeqIO from a plain file handle (same
+             output files as the uncompressed route). -->
+        <test expect_num_outputs="4">
+            <param name="evidence_file" value="epicore_evidence_small.tsv"/>
+            <param name="reference_proteome" value="epicore_reference_proteome.fasta.gz"/>
+            <param name="intensity_column" value="intensity_cf"/>
+            <output name="pep_cores_mapping" file="pep_cores_mapping_default.tsv" compare="diff" lines_diff="0"/>
+            <output name="epitopes">
+                <assert_contents>
+                    <has_n_lines n="5"/>
+                    <has_text text="EYLEERRVK"/>
+                    <has_text text="sp|P08238|HS90B_HUMAN"/>
+                </assert_contents>
+            </output>
+        </test>
         <test expect_failure="true">
             <param name="evidence_file" value="epicore_evidence_mismatch.tsv"/>
             <param name="reference_proteome" value="epicore_reference_proteome.fasta"/>
@@ -180,7 +202,7 @@ The tool is an adaptation of the peptide landscape antigenic epitope alignment u
 **Inputs**
 
 - **Evidence table with peptide identifications**: any search engine output containing a peptide sequence column and a protein accession column (csv, tsv or xlsx). For mhcquant this is the FDR-filtered TextExporter output, whose relevant columns are `sequence` and `accessions`. Peptides mapping to several proteins list all accessions in one cell, separated by the value delimiter (`;` by default).
-- **Reference proteome FASTA**: the proteome that was used for the peptide identification. It must contain every accession listed in the evidence table:
+- **Reference proteome FASTA**: the proteome that was used for the peptide identification, either plain or gzip-compressed (`fasta.gz`). It must contain every accession listed in the evidence table:
     - Peptides whose accessions are missing from the proteome are removed from the analysis (documented in the epicore log, which stays in the job working directory).
     - A peptide that does not occur in the protein of its accession aborts the run: the reference proteome and the evidence table must match.
 
