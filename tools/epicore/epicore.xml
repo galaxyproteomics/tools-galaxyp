@@ -1,0 +1,249 @@
+<tool id="epicore" name="epicore" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>Identify shared consensus epitopes in immunopeptidomics peptide tables</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <version_command>epicore --version</version_command>
+    <!-- detect_errors="aggressive" is safe here: epicore writes nothing to stdout/stderr on
+         success (run information goes to epicore.log) and raises exceptions with a non-zero
+         exit code on failure. -->
+    <command detect_errors="aggressive"><![CDATA[
+## epicore infers the evidence file format from the file name extension (.tsv, .csv or
+## .xlsx), while Galaxy stages inputs under generic names. Link the inputs to job-local
+## names with a supported extension.
+#if $evidence_file.ext == 'tsv' or $evidence_file.ext == 'tabular'
+    #set $evidence_ext = 'tsv'
+#else
+    #set $evidence_ext = $evidence_file.ext
+#end if
+ln -s '$evidence_file' 'epicore_evidence.${evidence_ext}' &&
+## epicore reads the reference proteome with Bio.SeqIO from a plain file handle, so a
+## gzip-compressed FASTA is decompressed first.
+#if $reference_proteome.is_of_type('fasta.gz')
+    gunzip -c '$reference_proteome' > 'epicore_reference_proteome.fa' &&
+#else
+    ln -s '$reference_proteome' 'epicore_reference_proteome.fa' &&
+#end if
+epicore --reference_proteome 'epicore_reference_proteome.fa' --out_dir '.' generate-epicore-csv
+    --seq_column '${seq_column}'
+    --protacc_column '${protacc_column}'
+    --delimiter '${delimiter}'
+#if $intensity_column
+    --intensity_column '${intensity_column}'
+#end if
+    --start_column '${advanced.start_column}'
+    --end_column '${advanced.end_column}'
+    --mod_pattern '${advanced.mod_pattern}'
+    --min_overlap ${min_overlap}
+    --max_step_size ${max_step_size}
+    --min_epi_length ${min_epi_length}
+    --evidence_file 'epicore_evidence.${evidence_ext}'
+    --html
+    ]]></command>
+    <inputs>
+        <param argument="--evidence_file" type="data" format="tabular,tsv,csv,xlsx" label="Evidence table with peptide identifications" help="Search engine or FDR-filtered peptide table, e.g. the mhcquant TextExporter output. Must contain a peptide sequence column and a protein accession column; csv, tsv and xlsx are supported by epicore. Peptides mapping to several proteins list all accessions in one cell, separated by the value delimiter."/>
+        <param argument="--reference_proteome" type="data" format="fasta,fasta.gz" label="Reference proteome FASTA" help="Proteome used for the peptide identification. It must contain every protein accession listed in the evidence table. Peptides whose accessions are missing from this FASTA are removed from the analysis; a peptide that does not occur in the protein of its accession aborts the run."/>
+        <param argument="--seq_column" type="text" value="sequence" label="Peptide sequence column header" help="Header of the evidence table column that contains the peptide sequences. Column name of the mhcquant TextExporter output: 'sequence'.">
+            <validator type="empty_field" message="A peptide sequence column header is required by epicore"/>
+            <sanitizer>
+                <valid initial="default"/>
+            </sanitizer>
+        </param>
+        <param argument="--protacc_column" type="text" value="accessions" label="Protein accession column header" help="Header of the evidence table column that contains the protein accession(s) of each peptide. Column name of the mhcquant TextExporter output: 'accessions'.">
+            <validator type="empty_field" message="A protein accession column header is required by epicore"/>
+            <sanitizer>
+                <valid initial="default"/>
+            </sanitizer>
+        </param>
+        <param argument="--delimiter" type="select" label="Value delimiter" help="Character that separates multiple values within one evidence table cell, e.g. several protein accessions. This is not the column separator of the table. The default ';' is the intra-cell list separator used by the OpenMS/mhcquant TextExporter output (upstream epicore requires this flag without a default).">
+            <!-- Galaxy applies the default sanitizer to the selected value, which drops
+                 ';' and '|'; allow exactly the offered delimiters. -->
+            <sanitizer>
+                <valid initial="default">
+                    <add value=";"/>
+                    <add value="|"/>
+                </valid>
+            </sanitizer>
+            <option value=";" selected="true">;</option>
+            <option value="|">|</option>
+            <option value=",">,</option>
+        </param>
+        <param argument="--intensity_column" type="text" value="" optional="true" label="Peptide intensity column header" help="Optional header of the evidence table column that contains the peptide intensities, e.g. 'intensity_cf' in mhcquant TextExporter output with quantification enabled. If set, epicore computes the total and relative intensity of each consensus epitope and reports them in the pep-cores mapping and the epitopes table. Leave empty to match the epicore default.">
+            <sanitizer>
+                <valid initial="default"/>
+            </sanitizer>
+        </param>
+        <param argument="--min_overlap" type="integer" value="11" min="1" label="Minimum overlap for grouping peptides" help="Minimal overlap (in amino acids) between two peptides for them to be assigned to the same peptide group when their start positions differ by more than the maximum step size. epicore default: 11."/>
+        <param argument="--max_step_size" type="integer" value="5" min="1" label="Maximum step size for grouping peptides" help="Two peptides whose start positions differ by at most this number of amino acids are always assigned to the same peptide group. epicore 0.1.7 requires this option without defining a default for it; 5 matches the value used by the nf-core/mhcquant pipeline and the default documented in current epicore releases."/>
+        <param argument="--min_epi_length" type="integer" value="11" min="1" label="Minimum consensus epitope length" help="Minimal length of the identified consensus (core) epitope. If the whole sequence of a peptide group is shorter than this length, the core is the entire group sequence. epicore default: 11."/>
+        <section name="advanced" title="Advanced options" expanded="false">
+            <param argument="--start_column" type="text" value="" optional="true" label="Peptide start position column header" help="Optional header of an evidence table column with the (value-delimiter-separated) start positions of each peptide in the listed proteins. Providing the positions speeds up the peptide mapping. Provide both the start and the end position column, or neither; epicore ignores a single one and computes the positions from the proteome.">
+                <sanitizer>
+                    <valid initial="default"/>
+                </sanitizer>
+            </param>
+            <param argument="--end_column" type="text" value="" optional="true" label="Peptide end position column header" help="Optional header of an evidence table column with the (value-delimiter-separated) end positions of each peptide in the listed proteins. Provide both the start and the end position column, or neither; epicore ignores a single one and computes the positions from the proteome.">
+                <sanitizer>
+                    <valid initial="default"/>
+                </sanitizer>
+            </param>
+            <param argument="--mod_pattern" type="text" value="" optional="true" label="Modification delimiters" help="Comma-separated pair of delimiters that mark a modification inside a peptide sequence of the sequence column, e.g. /,\ for sequences like AAAPAIM/+15.99\SY. Parentheses and square brackets are always interpreted as modifications, so no pattern is needed for them. The mhcquant TextExporter output contains stripped sequences, so no pattern is needed there either.">
+                <sanitizer>
+                    <valid initial="default">
+                        <add value="\"/>
+                    </valid>
+                </sanitizer>
+                <validator type="regex" message="Provide a comma-separated pair of delimiters, e.g. /,\ ">^$|^[^,]+,[^,]+$</validator>
+            </param>
+        </section>
+    </inputs>
+    <outputs>
+        <data name="pep_cores_mapping" format="tabular" from_work_dir="pep_cores_mapping.tsv" label="${tool.name} on ${on_string}: pep-cores mapping"/>
+        <data name="epitopes" format="csv" from_work_dir="epitopes.csv" label="${tool.name} on ${on_string}: epitopes"/>
+        <data name="length_distributions" format="html" from_work_dir="length_distributions.html" label="${tool.name} on ${on_string}: length distributions"/>
+        <data name="epitope_intensity_hist" format="html" from_work_dir="epitope_intensity_hist.html" label="${tool.name} on ${on_string}: epitope intensity histogram"/>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="4">
+            <param name="evidence_file" value="epicore_evidence_small.tsv"/>
+            <param name="reference_proteome" value="epicore_reference_proteome.fasta"/>
+            <param name="intensity_column" value="intensity_cf"/>
+            <output name="pep_cores_mapping" file="pep_cores_mapping_default.tsv" compare="diff" lines_diff="0"/>
+            <output name="epitopes">
+                <assert_contents>
+                    <has_n_lines n="5"/>
+                    <has_text text="whole_epitopes,consensus_epitopes,landscape"/>
+                    <has_text text="EYLEERRVK"/>
+                    <has_text text="KASEQAKVVR"/>
+                    <has_text text="QLPFCGPNVI"/>
+                    <has_text text="VILHLKEDQTEYL"/>
+                    <has_text text="ILHLKEDQTEY"/>
+                    <has_text text="0.7970363742516243"/>
+                    <has_text text="1934778.5"/>
+                    <has_text text="sp|P08238|HS90B_HUMAN"/>
+                    <has_text text="sp|Q8NGF8|OR4B1_HUMAN"/>
+                    <has_text text="[1, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 1]"/>
+                </assert_contents>
+            </output>
+            <output name="length_distributions">
+                <assert_contents>
+                    <has_text text="&lt;svg"/>
+                    <has_text text="&lt;/body&gt;&lt;/html&gt;"/>
+                </assert_contents>
+            </output>
+            <output name="epitope_intensity_hist">
+                <assert_contents>
+                    <has_text text="&lt;svg"/>
+                    <has_text text="&lt;/body&gt;&lt;/html&gt;"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="4">
+            <param name="evidence_file" value="epicore_evidence_small.tsv"/>
+            <param name="reference_proteome" value="epicore_reference_proteome.fasta"/>
+            <output name="pep_cores_mapping" file="pep_cores_mapping_nointensity.tsv" compare="diff" lines_diff="0"/>
+            <output name="epitopes">
+                <assert_contents>
+                    <has_n_lines n="5"/>
+                    <not_has_text text="core_epitopes_intensity"/>
+                    <not_has_text text="relative_core_intensity"/>
+                    <has_text text="ILHLKEDQTEY"/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- xlsx evidence route (epicore infers the format from the staged file name
+             extension): verified byte-identical to the tsv route in the 0.1.7 container. -->
+        <test expect_num_outputs="4">
+            <param name="evidence_file" value="epicore_evidence_small.xlsx"/>
+            <param name="reference_proteome" value="epicore_reference_proteome.fasta"/>
+            <param name="intensity_column" value="intensity_cf"/>
+            <output name="pep_cores_mapping" file="pep_cores_mapping_default.tsv" compare="diff" lines_diff="0"/>
+            <output name="epitopes">
+                <assert_contents>
+                    <has_n_lines n="5"/>
+                    <has_text text="EYLEERRVK"/>
+                    <has_text text="KASEQAKVVR"/>
+                    <has_text text="sp|P08238|HS90B_HUMAN"/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- gzip-compressed reference proteome: the wrapper decompresses it because
+             epicore reads the FASTA through Bio.SeqIO from a plain file handle (same
+             output files as the uncompressed route). -->
+        <test expect_num_outputs="4">
+            <param name="evidence_file" value="epicore_evidence_small.tsv"/>
+            <param name="reference_proteome" value="epicore_reference_proteome.fasta.gz"/>
+            <param name="intensity_column" value="intensity_cf"/>
+            <output name="pep_cores_mapping" file="pep_cores_mapping_default.tsv" compare="diff" lines_diff="0"/>
+            <output name="epitopes">
+                <assert_contents>
+                    <has_n_lines n="5"/>
+                    <has_text text="EYLEERRVK"/>
+                    <has_text text="sp|P08238|HS90B_HUMAN"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_failure="true">
+            <param name="evidence_file" value="epicore_evidence_mismatch.tsv"/>
+            <param name="reference_proteome" value="epicore_reference_proteome.fasta"/>
+            <assert_stderr>
+                <has_text text="does not occur in the protein with accession"/>
+            </assert_stderr>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+## What it does
+
+epicore summarizes nested sets of peptides and identifies shared consensus sequences ("epicores") in immunopeptidomics datasets. It maps every peptide identification of an evidence table back to the proteins of a reference proteome, groups overlapping peptides into peptide groups (epitopes), and determines the consensus ("core") epitope of each group: the sequence region with the highest peptide mapping count that is at least as long as the minimum epitope length.
+
+The tool is an adaptation of the peptide landscape antigenic epitope alignment utility (plateau) by Álvaro-Benito et al.
+
+## Inputs
+
+- **Evidence table with peptide identifications**: any search engine output containing a peptide sequence column and a protein accession column (csv, tsv or xlsx). For mhcquant this is the FDR-filtered TextExporter output, whose relevant columns are `sequence` and `accessions`. Peptides mapping to several proteins list all accessions in one cell, separated by the value delimiter (`;` by default).
+- **Reference proteome FASTA**: the proteome that was used for the peptide identification, either plain or gzip-compressed (`fasta.gz`). It must contain every accession listed in the evidence table:
+    - Peptides whose accessions are missing from the proteome are removed from the analysis (documented in the epicore log, which stays in the job working directory).
+    - A peptide that does not occur in the protein of its accession aborts the run: the reference proteome and the evidence table must match.
+
+### Evidence table columns
+
+- Peptide sequence column (mhcquant default: `sequence`)
+- Protein accession column (mhcquant default: `accessions`)
+- Optional peptide intensity column (e.g. `intensity_cf` in mhcquant output with quantification enabled)
+- Optional peptide start/end position columns (advanced options; provide both or neither, otherwise epicore computes the positions from the proteome)
+
+## Outputs
+
+- **Pep-cores mapping** (tabular, `pep_cores_mapping.tsv`): every row of the evidence table with the mapped peptide positions in the proteome (columns `start` and `end`) and, for each peptide, the epitopes it contributes to: the entire epitope sequence, the core (consensus) epitope sequence, the consensus epitope intensity, the relative consensus epitope intensity, and the proteome occurrence of the core as `accession:sequence:start-end`.
+- **Epitopes** (csv, `epitopes.csv`): one epitope per row — the whole epitope sequence, the consensus epitope, its peptide landscape, the grouped peptides, the (relative) core epitope intensities when an intensity column is used, and the protein accessions in which the epitope occurs.
+- **Length distributions** (HTML): length distributions of the input peptides and of the computed consensus epitopes.
+- **Epitope intensity histogram** (HTML): number of peptides contributing to each consensus epitope.
+
+HTML versions of the two plots are always generated.
+
+## Options
+
+| Option | Flag | Default |
+| --- | --- | --- |
+| Minimum overlap for grouping peptides | `--min_overlap` | 11 (epicore default) |
+| Maximum step size for grouping peptides | `--max_step_size` | 5 — epicore 0.1.7 requires this option without defining a default; 5 matches the nf-core/mhcquant pipeline and the default documented in current epicore releases |
+| Minimum consensus epitope length | `--min_epi_length` | 11 (epicore default) |
+| Value delimiter | `--delimiter` | `;` |
+| Peptide intensity column | `--intensity_column` | off (epicore default) |
+| Peptide start/end position columns | `--start_column` / `--end_column` | off (positions are computed from the proteome) |
+| Modification delimiters | `--mod_pattern` | off (parentheses and square brackets are always treated as modifications) |
+
+## Scope
+
+This wrapper deliberately excludes parts of the nf-core/mhcquant EPICORE module that are pipeline glue:
+
+- The merging of epicore statistics into a MultiQC general statistics table is not performed. Run QC on your outputs with **pmultiqc** instead.
+- The per-protein intermediate `epicore_result.csv` and the run log `epicore.log` stay in the job working directory and are not collected as history datasets.
+
+## Credits
+
+This wrapper wraps [epicore](https://github.com/AG-Walz/epicore) (MIT license, Jana Hoffmann), an adaptation of the peptide landscape antigenic epitope alignment utility (plateau) developed by Álvaro-Benito et al. See the citations for the references.
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
