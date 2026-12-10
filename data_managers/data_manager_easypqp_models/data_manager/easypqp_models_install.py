@@ -5,7 +5,8 @@
 downloader built into ``redeem_properties`` returns early whenever
 ``REDEEM_PRETRAINED_MODELS_DIR`` already exists, so a job cannot provision them
 itself. This data manager installs them once, into the layout
-``easypqp-cli/src/input.rs`` hard-codes:
+``easypqp-cli/src/input.rs`` hard-codes (the output's extra files, and from there
+into the managed data path):
 
     redeem/20251205_100_epochs_min_max_rt_cnn_tf.safetensors      RT model
     redeem/20251205_500_epochs_early_stopped_100_min_max_ccs_cnn_tf.safetensors
@@ -106,12 +107,9 @@ def download(target):
     raise SystemExit(f"Could not download {MODEL_URL}: {last_error}")
 
 
-def get_archive(install_dir, force):
+def get_archive(install_dir):
     """Return the verified archive inside install_dir, downloading it if needed."""
     archive = install_dir / ARCHIVE_NAME
-    if force and archive.is_file():
-        print(f"Discarding {archive.name}: forced re-download", file=sys.stderr)
-        archive.unlink()
     if archive.is_file() and sha256_file(archive) == ARCHIVE_SHA256:
         print(f"Reusing {archive.name} (digest matches)", file=sys.stderr)
         return archive
@@ -272,7 +270,12 @@ def link_alphapeptdeep(archive, bundle, apt_bundle):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--install-dir", required=True, help="Directory holding the model bundle.")
+    parser.add_argument(
+        "--install-dir",
+        required=True,
+        help="Directory holding the model bundle: the output's extra_files_path, which "
+        "Galaxy moves or bundles. The recorded path is relative to it.",
+    )
     parser.add_argument("--out", required=True, help="data_manager_json output.")
     parser.add_argument(
         "--alphapeptdeep-bundle",
@@ -280,7 +283,6 @@ def main():
         help="Directory of an installed AlphaPeptDeep bundle: extracted generic/ files "
         "are verified and hardlinked, a pretrained_models_v*.zip is verified.",
     )
-    parser.add_argument("--force", action="store_true", help="Re-download the model archive.")
     args = parser.parse_args()
 
     bundle = Path(args.install_dir)
@@ -293,7 +295,7 @@ def main():
         )
 
     bundle.mkdir(parents=True, exist_ok=True)
-    archive = get_archive(bundle, args.force)
+    archive = get_archive(bundle)
 
     if apt_bundle is None:
         extracted = extract(archive, bundle)
@@ -341,7 +343,10 @@ def main():
                     "files": ",".join(LOADER_FILES),
                     "sha256": ARCHIVE_SHA256,
                     "url": MODEL_URL,
-                    "path": str(bundle),
+                    # Relative to --install-dir, like the MS2PIP data manager:
+                    # data_manager_conf.xml resolves it against the output's
+                    # extra_files_path and moves the directory from there.
+                    "path": bundle.name,
                     "alphapeptdeep_source": alphapeptdeep_source,
                 }
             ]

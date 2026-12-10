@@ -18,20 +18,25 @@
     <version_command>python -c "import sys; print(sys.version_info[0], sys.version_info[1], sep='.')"</version_command>
     <command detect_errors="exit_code"><![CDATA[
 python '$__tool_directory__/easypqp_models_install.py'
-    --install-dir 'bundle'
+    --install-dir '$out_file.extra_files_path/models'
     --out '$out_file'
-    #if str($alphapeptdeep_bundle).strip()
-    --alphapeptdeep-bundle '$alphapeptdeep_bundle'
+    #if str($alphapeptdeep_bundle) not in ('', 'None')
+    --alphapeptdeep-bundle '$alphapeptdeep_bundle.fields.path'
     #end if
-    $force
     ]]></command>
     <inputs>
-        <param name="alphapeptdeep_bundle" type="text" optional="true" value=""
+        <param name="alphapeptdeep_bundle" type="select" optional="true"
             label="Reuse an installed AlphaPeptDeep bundle"
-            help="Optional. The model archive vendors a copy of the AlphaPeptDeep generic models, byte-identical to the ones the AlphaPeptDeep data manager installs. Give the directory of such a bundle here (for example /srv/galaxy/data/alphapeptdeep/alphapeptdeep_v3_generic_1.4.1, as listed under Admin -&gt; Local data) to hardlink those files instead of storing a second copy; an archive that is still zipped is verified but cannot be linked. The files are compared with the model archive and a bundle from another weight set is rejected rather than mixed. Leave empty to use the vendored copy."/>
-        <param name="force" type="boolean" checked="false" truevalue="--force" falsevalue=""
-            label="Re-download the model archive"
-            help="The archive is verified against a pinned SHA-256, so a cached copy is reused. Tick this to refresh the bundle (about 28 MB) after the download went stale."/>
+            help="Optional; the list is filled by the AlphaPeptDeep models data manager. The model archive vendors a copy of the AlphaPeptDeep generic models, byte-identical to that bundle. Selecting one compares the two file by file, then hardlinks them instead of storing a second copy; a bundle holding the archive still zipped is verified but cannot be linked. A bundle from another weight set than @ALPHAPEPTDEEP_MODEL_VERSION@ is not offered, because the constants are inputs to the ReDeeM checkpoints. Leave empty to install the copy vendored in the archive.">
+            <!-- Columns by index: a server on which the alphapeptdeep_models
+                 table is not configured still loads this tool, whereas a named
+                 column in a filter would be resolved against an empty column map
+                 and raise. 2 = model_version, 1 = name, per the table's columns. -->
+            <options from_data_table="alphapeptdeep_models">
+                <filter type="static_value" column="2" value="@ALPHAPEPTDEEP_MODEL_VERSION@"/>
+                <filter type="sort_by" column="1"/>
+            </options>
+        </param>
     </inputs>
     <outputs>
         <data name="out_file" format="data_manager_json" label="${tool.name}"/>
@@ -40,7 +45,6 @@ python '$__tool_directory__/easypqp_models_install.py'
         <!-- Downloads the ~28 MB release asset; there is no smaller origin for
              the ReDeeM checkpoints. -->
         <test expect_num_outputs="1">
-            <param name="force" value="false"/>
             <output name="out_file">
                 <assert_contents>
                     <has_text text="data_tables"/>
@@ -51,12 +55,11 @@ python '$__tool_directory__/easypqp_models_install.py'
                     <has_text text="20251205_100_epochs_min_max_rt_cnn_tf.safetensors"/>
                     <has_text text="alphapeptdeep/generic/ms2.pth.model_const.yaml"/>
                     <has_text text="vendored"/>
+                    <!-- relative to the output's extra_files_path, which is where
+                         data_manager_conf.xml resolves it from -->
+                    <has_text text="&quot;path&quot;: &quot;models&quot;"/>
                 </assert_contents>
             </output>
-        </test>
-        <!-- A wrong link source must fail before downloading anything. -->
-        <test expect_failure="true">
-            <param name="alphapeptdeep_bundle" value="/nonexistent/alphapeptdeep/bundle"/>
         </test>
     </tests>
     <help format="markdown"><![CDATA[
@@ -90,10 +93,11 @@ separately: `redeem_version` and `alphapeptdeep_model_version`.
 
 The archive's `alphapeptdeep/` subtree is byte-identical to AlphaPeptDeep's
 `pretrained_models_v3.zip`, which the AlphaPeptDeep data manager installs for the
-quantms-rescoring tools. Fill in **Reuse an installed AlphaPeptDeep bundle** to
-reuse that copy: the 20 files are compared byte for byte, then hardlinked, so the
-bundle adds only the ~6 MB of ReDeeM checkpoints. That data manager keeps its
-archive zipped, in which case the files are verified but the copies stay separate.
+quantms-rescoring tools. Pick that bundle in **Reuse an installed AlphaPeptDeep
+bundle** - the list holds the bundles that data manager installed - to reuse the
+copy: the 20 files are compared byte for byte, then hardlinked, so the bundle adds
+only the ~6 MB of ReDeeM checkpoints. If the selected bundle still holds its
+archive zipped, the files are verified but the copies stay separate.
 
 ## Validation
 
