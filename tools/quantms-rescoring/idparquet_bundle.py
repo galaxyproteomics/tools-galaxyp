@@ -1,12 +1,13 @@
 #!/usr/bin/env python
-"""Stage Galaxy Parquet collections as OpenMS identification bundles.
+"""Stage the Parquet datasets of an OpenMS identification bundle.
 
-Galaxy represents an OpenMS `.idparquet` bundle as a list collection of Parquet
-datasets whose element identifiers are the inner file names (see decision D30 of
-the OpenMS 3.6 wrapper upgrade: the readers require those names verbatim). The
-quantms-rescoring CLIs take a *directory*, so the collection is staged into one.
+An OpenMS `.idparquet` bundle is a directory of four Parquet tables whose names
+are fixed (see decision D30 of the OpenMS 3.6 wrapper upgrade: the readers require
+those names verbatim). Galaxy has no directory datatype, so a bundle is given as
+four `multiple="true"` Parquet datasets under their own file names, and the
+quantms-rescoring CLIs, which take a *directory*, get one staged here.
 
-Validation is the point of this script. Without it, a collection with a missing,
+Validation is the point of this script. Without it, a bundle with a missing,
 misnamed, extra or duplicated table reaches pyarrow inside the tool, which fails
 with a message that says nothing about the input the user supplied.
 
@@ -54,15 +55,18 @@ def fail(message):
 
 
 def identifier(value):
-    """Collection element identifiers arrive as a list of identifiers along the
-    collection path; the file name is the innermost one."""
+    """The file name a staged table gets. A plain dataset carries its name; a
+    collection element carries a list of identifiers along the collection path,
+    where the innermost is the file name. The list case is kept because the
+    staging is driven by the inputs configfile, not by the tool form."""
     if isinstance(value, list):
         return value[-1]
     return value
 
 
 def as_list(value):
-    """A single dataset arrives as a dict, a collection as a list of dicts."""
+    """A single dataset arrives as a dict, a multiple dataset or a collection as a
+    list of dicts."""
     return [value] if isinstance(value, dict) else list(value)
 
 
