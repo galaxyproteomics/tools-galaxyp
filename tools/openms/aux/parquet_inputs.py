@@ -41,6 +41,12 @@ BUNDLE_CASE = "bundle"
 KIND_PARAM = "in_kind"
 COND_PARAM = "input_kind"
 
+# The file name a bundle element is staged under: its identifier, sanitized like
+# the other inputs (`[^\w\-_]` -> `_`) except that dots are kept, because the
+# readers dispatch on the member names (`psms.parquet`, ...).  A leading dot is
+# replaced too, so the name is never `.`, `..` or hidden.
+BUNDLE_MEMBER = r'${re.sub(r"[^\w.\-]|^\.", "_", $e.element_identifier)}'
+
 
 def cond_name(param, params):
     return COND_PARAM if len(params) == 1 else "%s_%s" % (COND_PARAM, param)
@@ -198,7 +204,7 @@ def patch_command(text, param, kinds, params):
         ["#if %s == '%s'" % (cond_expr, BUNDLE_CASE),
          "mkdir -p '%s' &&" % directory,
          "#for $e in %s" % bundle,
-         "ln -s '$e' '%s/${e.element_identifier}' &&" % directory,
+         "ln -s '$e' '%s/%s' &&" % (directory, BUNDLE_MEMBER),
          "#end for",
          "#else"]
         + block
