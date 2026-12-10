@@ -22,6 +22,9 @@ Two model families, one directory, hence one bundle:
   loader passes as ``constants_path`` for RT, CCS *and* MS2 are AlphaPeptDeep's
   generic set (a checkpoint and its constants file are one loadable unit).
 
+The archive itself is deleted once its files are extracted; it is only the
+transport, and keeping it would double the size of an installed bundle.
+
 The pinned archive is a superset of AlphaPeptDeep's ``pretrained_models_v3.zip``:
 its whole ``alphapeptdeep/`` subtree (the 20 files of ``generic/``) is byte-identical
 to the v3 archive. ``MODEL_VERSION`` records that fact and every member is
@@ -323,6 +326,11 @@ def main():
                 "vendored in the archive; installed the vendored copies",
                 file=sys.stderr,
             )
+
+    # The archive is only the transport: the loader reads the extracted files, so
+    # do not keep a second 28 MB copy of them next to it in the data path.
+    archive.unlink(missing_ok=True)
+    print(f"Removed {ARCHIVE_NAME} after extraction", file=sys.stderr)
 
     missing = [name for name in LOADER_FILES if not (bundle / name).is_file()]
     if missing:
