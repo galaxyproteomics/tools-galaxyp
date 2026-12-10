@@ -102,7 +102,13 @@ def stage_models(ms2pip_bundle, alphapeptdeep_bundle, target):
         if not names:
             fail(f"model bundle '{bundle}' is empty")
         for name in names:
-            os.symlink(os.path.join(bundle, name), os.path.join(target, name))
+            try:
+                os.symlink(os.path.join(bundle, name), os.path.join(target, name))
+            except FileExistsError:
+                fail(
+                    f"model bundle collision: '{name}' exists in both bundles, "
+                    f"cannot link both into {target}"
+                )
 
 
 def engine_name(bundle):
