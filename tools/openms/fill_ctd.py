@@ -69,7 +69,7 @@ def _json_object_hook(d, envlookup=True):
             if m:
                 d[k] = os.environ.get(m.group(1), "")
                 continue
-            m = re.fullmatch(r"\$(\{[A-Z_]+):-(.*)\}", d[k])
+            m = re.fullmatch(r"\$\{([A-Z_]+):-(.*)\}", d[k])
             if m:
                 d[k] = os.environ.get(m.group(1), m.group(2))
                 continue
