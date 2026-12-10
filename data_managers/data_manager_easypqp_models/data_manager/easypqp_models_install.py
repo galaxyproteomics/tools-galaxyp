@@ -27,13 +27,11 @@ transport, and keeping it would double the size of an installed bundle.
 
 The pinned archive is a superset of AlphaPeptDeep's ``pretrained_models_v3.zip``:
 its whole ``alphapeptdeep/`` subtree (the 20 files of ``generic/``) is byte-identical
-to the v3 archive. ``MODEL_VERSION`` records that fact and every member is
-compared against the installed archive, so a rebase onto a newer AlphaPeptDeep
-weight set fails here instead of silently pairing new constants with old
-checkpoints. ``--alphapeptdeep-bundle`` exploits the identity: the files of an
-installed AlphaPeptDeep bundle are verified against the archive and hardlinked
-instead of being stored a second time (an archive that is still zipped cannot be
-linked, and is only verified).
+to the v3 archive, which is why ``MODEL_VERSION`` is v3. The pinned SHA-256 is what
+keeps that honest - a rebase onto a newer AlphaPeptDeep weight set would change
+the archive hash and fail here instead of silently pairing new constants with
+checkpoints trained against the old ones. Installing the whole archive also means a
+bundle needs no other data manager.
 """
 
 import argparse
@@ -63,7 +61,6 @@ ARCHIVE_PREFIX = "pretrained_models/"
 #: (all byte-identical). The loader passes these constants to the ReDeeM
 #: checkpoints, so the pair must not be mixed across weight sets.
 MODEL_VERSION = "v3"
-APT_PREFIX = "alphapeptdeep/"
 
 #: What ``easypqp-cli/src/input.rs`` opens when no model is configured
 #: explicitly. charge.pth is part of the archive but not referenced by 0.1.59.
@@ -162,115 +159,6 @@ def extract(archive, bundle, only=None):
     return count
 
 
-def apt_members(archive):
-    """Yield (relative path, zip info) for the AlphaPeptDeep members of archive."""
-    with zipfile.ZipFile(archive) as zf:
-        for info in zf.infolist():
-            relative = strip_prefix(info.filename)
-            if relative is None or info.is_dir():
-                continue
-            if relative.startswith(APT_PREFIX):
-                yield relative, info
-
-
-def find_apt_models(apt_bundle):
-    """Locate the AlphaPeptDeep generic models inside an installed bundle.
-
-    Returns ("dir", path) when they are extracted and ("zip", path) when the
-    bundle holds the upstream ``pretrained_models_v*.zip``. The AlphaPeptDeep data
-    manager installs the unpacked zip, so the first shape is what an administrator
-    who unpacked it gets, and the second is what that data manager leaves behind.
-    """
-    for candidate in (apt_bundle / "generic", apt_bundle / APT_PREFIX / "generic"):
-        if candidate.is_dir():
-            return "dir", candidate
-    archives = sorted(apt_bundle.glob("pretrained_models_v*.zip"))
-    if len(archives) == 1:
-        return "zip", archives[0]
-    raise SystemExit(
-        f"{apt_bundle} holds neither an extracted generic/ directory nor a single "
-        "pretrained_models_v*.zip, so it is not an AlphaPeptDeep model bundle. "
-        "Leave the field empty to use the copy vendored in the archive."
-    )
-
-
-def compare_alphapeptdeep(archive, apt_bundle):
-    """Match apt_bundle's files against the archive; return (kind, root, files).
-
-    Every file is compared with the archive member of the same name, because an
-    AlphaPeptDeep bundle installed from a different weight set must not be mixed
-    with the ReDeeM checkpoints of this archive: the constants are inputs to the
-    checkpoints, so a mismatch would change predictions instead of failing.
-    """
-    kind, root = find_apt_models(apt_bundle)
-    expected = {}
-    with zipfile.ZipFile(archive) as zf:
-        for relative, info in apt_members(archive):
-            expected[relative] = hashlib.sha256(zf.read(info)).hexdigest()
-
-    mismatch = []
-    missing = []
-    files = []
-    if kind == "dir":
-        for relative in expected:
-            # alphapeptdeep/generic/x.pth -> x.pth, relative to the generic/ dir
-            leaf = relative[len(APT_PREFIX) + len("generic/"):]
-            files.append((relative, root / leaf))
-    else:
-        with zipfile.ZipFile(root) as zf:
-            for relative in expected:
-                leaf = relative[len(APT_PREFIX):]
-                if leaf not in zf.namelist():
-                    missing.append(relative)
-                    continue
-                files.append((relative, zf.read(leaf)))
-
-    for relative, item in files:
-        if kind == "dir":
-            if not item.is_file():
-                missing.append(relative)
-                continue
-            actual = sha256_file(item)
-        else:
-            actual = hashlib.sha256(item).hexdigest()
-        if actual != expected[relative]:
-            mismatch.append(relative)
-
-    if missing or mismatch:
-        details = []
-        if missing:
-            details.append("missing: " + ", ".join(sorted(missing)[:5]))
-        if mismatch:
-            details.append("differs from the archive: " + ", ".join(sorted(mismatch)[:5]))
-        raise SystemExit(
-            f"{apt_bundle} is not the AlphaPeptDeep {MODEL_VERSION} generic model "
-            f"set this archive was built against ({'; '.join(details)}). Pairing "
-            "its constants with the ReDeeM checkpoints of "
-            f"v{REDEEM_VERSION} would change the predictions silently; install "
-            "that bundle for the matching weight set, or run this data manager "
-            "without --alphapeptdeep-bundle to use the copy vendored in the archive."
-        )
-    return kind, root, [relative for relative, _ in files]
-
-
-def link_alphapeptdeep(archive, bundle, apt_bundle):
-    """Hardlink the verified AlphaPeptDeep files of apt_bundle into bundle."""
-    kind, root, relatives = compare_alphapeptdeep(archive, apt_bundle)
-    linked = 0
-    for relative in relatives:
-        leaf = relative[len(APT_PREFIX) + len("generic/"):]
-        source = root / leaf
-        target = bundle / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            target.hardlink_to(source)
-        except OSError:
-            # Different filesystems: a copy still keeps the verified bytes.
-            target.write_bytes(source.read_bytes())
-        linked += 1
-    return kind, linked
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -280,52 +168,14 @@ def main():
         "Galaxy moves or bundles. The recorded path is relative to it.",
     )
     parser.add_argument("--out", required=True, help="data_manager_json output.")
-    parser.add_argument(
-        "--alphapeptdeep-bundle",
-        default=None,
-        help="Directory of an installed AlphaPeptDeep bundle: extracted generic/ files "
-        "are verified and hardlinked, a pretrained_models_v*.zip is verified.",
-    )
     args = parser.parse_args()
 
     bundle = Path(args.install_dir)
-    apt_bundle = Path(args.alphapeptdeep_bundle) if args.alphapeptdeep_bundle else None
-    # Fail before the ~28 MB download when the link source is obviously wrong.
-    if apt_bundle is not None and not apt_bundle.is_dir():
-        raise SystemExit(
-            f"{apt_bundle} does not exist. Leave the field empty to use the copy "
-            "vendored in the archive."
-        )
-
     bundle.mkdir(parents=True, exist_ok=True)
     archive = get_archive(bundle)
 
-    if apt_bundle is None:
-        extracted = extract(archive, bundle)
-        alphapeptdeep_source = "vendored"
-        print(f"Extracted {extracted} model files", file=sys.stderr)
-    else:
-        kind, _ = find_apt_models(apt_bundle)
-        if kind == "dir":
-            extracted = extract(archive, bundle, only=("redeem/",))
-            kind, linked = link_alphapeptdeep(archive, bundle, apt_bundle)
-            alphapeptdeep_source = f"linked:{apt_bundle}"
-            print(
-                f"Extracted {extracted} ReDeeM checkpoints, linked {linked} "
-                f"AlphaPeptDeep files from {apt_bundle}",
-                file=sys.stderr,
-            )
-        else:
-            # The archive is at rest, so there is nothing to hardlink; verifying it
-            # still pins the pair, which is the part that matters.
-            compare_alphapeptdeep(archive, apt_bundle)
-            extract(archive, bundle)
-            alphapeptdeep_source = f"verified:{apt_bundle}"
-            print(
-                f"{apt_bundle} matches the AlphaPeptDeep {MODEL_VERSION} models "
-                "vendored in the archive; installed the vendored copies",
-                file=sys.stderr,
-            )
+    extracted = extract(archive, bundle)
+    print(f"Extracted {extracted} model files", file=sys.stderr)
 
     # The archive is only the transport: the loader reads the extracted files, so
     # do not keep a second 28 MB copy of them next to it in the data path.
@@ -355,7 +205,6 @@ def main():
                     # data_manager_conf.xml resolves it against the output's
                     # extra_files_path and moves the directory from there.
                     "path": bundle.name,
-                    "alphapeptdeep_source": alphapeptdeep_source,
                 }
             ]
         }
@@ -363,7 +212,7 @@ def main():
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)
         handle.write("\n")
-    print(f"Installed {value} in {bundle} ({alphapeptdeep_source})", file=sys.stderr)
+    print(f"Installed {value} in {bundle}", file=sys.stderr)
 
 
 if __name__ == "__main__":
