@@ -9,6 +9,10 @@ truth. What can be checked is the layout the consumer relies on: peptdeep's own
 ``generic/rt.pth``, ``generic/ccs.pth`` and ``generic/charge.pth``. Those four
 members are therefore required, and the observed SHA-256 of the zip is recorded
 in the data table so a bundle stays auditable after the tag moves.
+
+The archive is installed under the output's extra files, and the path recorded in
+the table is relative to it: data_manager_conf.xml moves the directory to
+``<managed data path>/alphapeptdeep/<value>``.
 """
 
 import argparse
@@ -58,16 +62,13 @@ def missing_members(path):
     return [name for name in MODEL_FILES if name not in present]
 
 
-def fetch(target, force=False):
+def fetch(target):
     """Download the model zip unless a structurally valid copy is already there.
 
     Reuse is decided by layout, not by checksum: there is no published digest to
-    compare against. force re-downloads, which is what an administrator wants
-    after the mutable upstream tag has moved.
+    compare against. Each run installs into a fresh directory (the output's extra
+    files), so reuse only matters when the same directory is used repeatedly.
     """
-    if force and target.is_file():
-        print(f"Discarding {target.name}: forced re-download", file=sys.stderr)
-        target.unlink()
     if target.is_file() and not missing_members(target):
         print(f"Reusing {target.name} (layout is complete)", file=sys.stderr)
         return
@@ -96,30 +97,33 @@ def main():
     parser.add_argument("--peptdeep-version", required=True,
                         help="peptdeep release this bundle is installed for; recorded in the table.")
     parser.add_argument("--install-dir", required=True,
-                        help="Directory holding the model bundle.")
+                        help="Directory holding the bundle: the output's extra_files_path, "
+                        "which Galaxy moves or bundles. The recorded path is relative to it.")
     parser.add_argument("--out", required=True, help="data_manager_json output.")
-    parser.add_argument("--force", action="store_true",
-                        help="Re-download even if a structurally valid archive is present.")
     args = parser.parse_args()
 
-    bundle = Path(args.install_dir)
+    version = args.peptdeep_version
+    value = f"alphapeptdeep_{MODEL_VERSION}_generic_{version}"
+    bundle = Path(args.install_dir) / value
     bundle.mkdir(parents=True, exist_ok=True)
     target = bundle / ZIP_NAME
-    fetch(target, force=args.force)
+    fetch(target)
 
-    version = args.peptdeep_version
     payload = {
         "data_tables": {
             "alphapeptdeep_models": [
                 {
-                    "value": f"alphapeptdeep_{MODEL_VERSION}_generic_{version}",
+                    "value": value,
                     "name": f"AlphaPeptDeep generic models {MODEL_VERSION} (peptdeep {version})",
                     "model_version": MODEL_VERSION,
                     "peptdeep_version": version,
                     "files": ",".join(MODEL_FILES),
                     "sha256": sha256(target),
                     "url": MODEL_URL,
-                    "path": str(bundle),
+                    # Relative to --install-dir, like the MS2PIP data manager:
+                    # data_manager_conf.xml resolves it against the output's
+                    # extra_files_path and moves the directory from there.
+                    "path": value,
                 }
             ]
         }
