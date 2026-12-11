@@ -8,25 +8,14 @@
     <required_files>
         <include path="idparquet_bundle.py"/>
         <include path="model_weights.py"/>
-        <include path="provision_models.py"/>
     </required_files>
     <version_command>python -c "from importlib.metadata import version; print(version('quantms-rescoring'))"</version_command>
     <command detect_errors="aggressive"><![CDATA[
 @EXPORT_JOB_ENV@
 @STAGE_ENGINES@
-#if str($provision_models) == "true"
-python '$__tool_directory__/provision_models.py'
-    --ms2pip-dest '$ms2pip.ms2pip_bundle.fields.path'
-    --alphapeptdeep-dest '$alphapeptdeep.alphapeptdeep_bundle.fields.path'
-    --record model_dirs &&
-python '$__tool_directory__/idparquet_bundle.py' stage-models models
-    --ms2pip "\$(sed -n 1p model_dirs)"
-    --alphapeptdeep "\$(sed -n 2p model_dirs)" &&
-#else
 python '$__tool_directory__/idparquet_bundle.py' stage-models models
     --ms2pip '$ms2pip.ms2pip_bundle.fields.path'
     --alphapeptdeep '$alphapeptdeep.alphapeptdeep_bundle.fields.path' &&
-#end if
 #if $alphapeptdeep.retrained_model
 python '$__tool_directory__/model_weights.py' to-pth '$alphapeptdeep.retrained_model' models/retained_ms2.pth &&
 #end if
@@ -63,12 +52,6 @@ rescoring msrescore2feature
         </repeat>
         <param argument="--mzml" type="data" format="mzml" label="Spectrum file"
             help="The mzML file the PSMs were identified from."/>
-        <!-- Test hook, hidden from the form: the job tests select rows of the
-             model tables whose path is an empty directory in test-data, and this
-             fills those directories from upstream (MS2PIP TMT, AlphaPeptDeep v3)
-             with the digests the data managers record. Users get both bundles
-             from the data managers; only the tests set this. -->
-        <param name="provision_models" type="hidden" value="false"/>
         <param name="feature_generators" type="select" multiple="true" optional="false" label="Feature generators"
             help="What should annotate the PSMs. MS2PIP predicts fragment intensities, DeepLC retention times, AlphaPeptDeep both; at least one is required. MS2PIP and AlphaPeptDeep need a model bundle, DeepLC ships its models.">
             <option value="ms2pip" selected="true">MS2PIP predicted fragment intensities</option>
@@ -131,6 +114,11 @@ rescoring msrescore2feature
         </collection>
     </outputs>
     <tests>
+        <!-- These tests consume the model entries the two data managers create
+             (ms2pip_4.2.0_TMT, alphapeptdeep_v3_generic_1.4.1). There are no test
+             copies of the tables, so a run needs the models installed; see
+             test-data/README-test-models.md for installing them and pointing
+             planemo at the resulting data path. -->
         <test expect_num_outputs="1">
             <repeat name="engines">
                 <param name="idparquet" value="comet.idparquet/psms.parquet,comet.idparquet/proteins.parquet,comet.idparquet/protein_groups.parquet,comet.idparquet/search_params.parquet" ftype="parquet"/>
@@ -138,10 +126,10 @@ rescoring msrescore2feature
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="deeplc"/>
             <section name="ms2pip">
-                <param name="ms2pip_bundle" value="fixture"/>
+                <param name="ms2pip_bundle" value="ms2pip_4.2.0_TMT"/>
             </section>
             <section name="alphapeptdeep">
-                <param name="alphapeptdeep_bundle" value="fixture"/>
+                <param name="alphapeptdeep_bundle" value="alphapeptdeep_v3_generic_1.4.1"/>
             </section>
 
             <output_collection name="output" type="list" count="4">
@@ -170,10 +158,10 @@ rescoring msrescore2feature
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="deeplc"/>
             <section name="ms2pip">
-                <param name="ms2pip_bundle" value="fixture"/>
+                <param name="ms2pip_bundle" value="ms2pip_4.2.0_TMT"/>
             </section>
             <section name="alphapeptdeep">
-                <param name="alphapeptdeep_bundle" value="fixture"/>
+                <param name="alphapeptdeep_bundle" value="alphapeptdeep_v3_generic_1.4.1"/>
             </section>
 
             <output_collection name="output" type="list" count="4">
@@ -199,10 +187,10 @@ rescoring msrescore2feature
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="deeplc"/>
             <section name="ms2pip">
-                <param name="ms2pip_bundle" value="fixture"/>
+                <param name="ms2pip_bundle" value="ms2pip_4.2.0_TMT"/>
             </section>
             <section name="alphapeptdeep">
-                <param name="alphapeptdeep_bundle" value="fixture"/>
+                <param name="alphapeptdeep_bundle" value="alphapeptdeep_v3_generic_1.4.1"/>
                 <param name="retrained_model" value="tiny_model.safetensors" ftype="safetensors"/>
             </section>
             <output_collection name="output" type="list" count="4">
@@ -220,27 +208,22 @@ rescoring msrescore2feature
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="deeplc"/>
             <section name="ms2pip">
-                <param name="ms2pip_bundle" value="fixture"/>
+                <param name="ms2pip_bundle" value="ms2pip_4.2.0_TMT"/>
             </section>
             <section name="alphapeptdeep">
-                <param name="alphapeptdeep_bundle" value="fixture"/>
+                <param name="alphapeptdeep_bundle" value="alphapeptdeep_v3_generic_1.4.1"/>
             </section>
 
         </test>
-        <!-- Real-model tests, disabled: they need the models from upstream (6.5 MB
-             MS2PIP TMT and 28.7 MB AlphaPeptDeep v3), which CI must not download
-             for every run and which cannot be committed. They are otherwise ready:
-             the rows they select are the ones the data managers write, and the
-             hidden provision_models hook fetches and verifies the files at job
-             start, so uncommenting is all that is needed - no local setup.
+        <!-- The two generator tests, disabled because only their size thresholds
+             are unmeasured; they run for minutes on the 78 MB mzML, against
+             seconds for the DeepLC-only tests above.
 
-             What still has to be measured on a machine with a container runtime
-             are the size thresholds below, which are placeholders. Use the TMT
-             model, not HCD2021: the fixtures are TMT labelled, so HCD2021
-             correlates at 0.32 and the tool's validation rejects it, leaving a
-             green run with no features added. force_model skips the
-             alternative-model search, which makes the difference between minutes
-             and about an hour.
+             Use the TMT model (what the data managers install for these fixtures),
+             not HCD2021: the data is TMT labelled, so HCD2021 correlates at 0.32
+             and the tool's validation rejects it, correctly, leaving a green run
+             with no features added. force_model skips the alternative-model search
+             and is the difference between minutes and about an hour.
 
         <test expect_num_outputs="1">
             <repeat name="engines">
@@ -248,7 +231,6 @@ rescoring msrescore2feature
             </repeat>
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="ms2pip"/>
-            <param name="provision_models" value="true"/>
             <section name="ms2pip">
                 <param name="ms2pip_bundle" value="ms2pip_4.2.0_TMT"/>
                 <param name="force_model" value="true"/>
@@ -270,7 +252,6 @@ rescoring msrescore2feature
             </repeat>
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
             <param name="feature_generators" value="alphapeptdeep"/>
-            <param name="provision_models" value="true"/>
             <section name="ms2pip">
                 <param name="ms2pip_bundle" value="ms2pip_4.2.0_TMT"/>
                 <param name="force_model" value="true"/>
