@@ -84,14 +84,14 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def download(target):
-    """Download the pinned archive to target, retrying transient failures."""
+def download(target, url):
+    """Download the archive from url to target, retrying transient failures."""
     last_error = None
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
-        print(f"Downloading {MODEL_URL} (attempt {attempt})", file=sys.stderr)
+        print(f"Downloading {url} (attempt {attempt})", file=sys.stderr)
         tmp = target.with_suffix(".zip.tmp")
         try:
-            with urllib.request.urlopen(MODEL_URL, timeout=600) as response, open(tmp, "wb") as out:
+            with urllib.request.urlopen(url, timeout=600) as response, open(tmp, "wb") as out:
                 while True:
                     chunk = response.read(1024 * 1024)
                     if not chunk:
@@ -104,10 +104,10 @@ def download(target):
             tmp.unlink(missing_ok=True)
             if attempt < DOWNLOAD_ATTEMPTS:
                 time.sleep(5 * attempt)
-    raise SystemExit(f"Could not download {MODEL_URL}: {last_error}")
+    raise SystemExit(f"Could not download {url}: {last_error}")
 
 
-def get_archive(install_dir):
+def get_archive(install_dir, url):
     """Return the verified archive inside install_dir, downloading it if needed."""
     archive = install_dir / ARCHIVE_NAME
     if archive.is_file() and sha256_file(archive) == ARCHIVE_SHA256:
@@ -116,7 +116,7 @@ def get_archive(install_dir):
     if archive.is_file():
         print(f"Discarding {archive.name}: digest does not match", file=sys.stderr)
         archive.unlink()
-    download(archive)
+    download(archive, url)
     actual = sha256_file(archive)
     if actual != ARCHIVE_SHA256:
         archive.unlink()
@@ -168,11 +168,17 @@ def main():
         "Galaxy moves or bundles. The recorded path is relative to it.",
     )
     parser.add_argument("--out", required=True, help="data_manager_json output.")
+    parser.add_argument(
+        "--url",
+        default=MODEL_URL,
+        help="Where the archive is fetched from; the pinned URL by default, or a "
+        "mirror of the same file. Its SHA-256 is always verified.",
+    )
     args = parser.parse_args()
 
     bundle = Path(args.install_dir)
     bundle.mkdir(parents=True, exist_ok=True)
-    archive = get_archive(bundle)
+    archive = get_archive(bundle, args.url)
 
     extracted = extract(archive, bundle)
     print(f"Extracted {extracted} model files", file=sys.stderr)
@@ -200,7 +206,7 @@ def main():
                     "alphapeptdeep_model_version": MODEL_VERSION,
                     "files": ",".join(LOADER_FILES),
                     "sha256": ARCHIVE_SHA256,
-                    "url": MODEL_URL,
+                    "url": args.url,
                     # Relative to --install-dir, like the MS2PIP data manager:
                     # data_manager_conf.xml resolves it against the output's
                     # extra_files_path and moves the directory from there.
