@@ -13,6 +13,11 @@ in the data table so a bundle stays auditable after the tag moves.
 The archive is installed under the output's extra files, and the path recorded in
 the table is relative to it: data_manager_conf.xml moves the directory to
 ``<managed data path>/alphapeptdeep/<value>``.
+
+There is no reuse logic: --install-dir is the output's extra files directory, which
+belongs to this job alone, so nothing can already be there. The archive is
+downloaded once, checked for the members above, hashed and recorded; Galaxy moves
+the directory away when it processes the JSON.
 """
 
 import argparse
@@ -62,19 +67,8 @@ def missing_members(path):
     return [name for name in MODEL_FILES if name not in present]
 
 
-def fetch(target):
-    """Download the model zip unless a structurally valid copy is already there.
-
-    Reuse is decided by layout, not by checksum: there is no published digest to
-    compare against. Each run installs into a fresh directory (the output's extra
-    files), so reuse only matters when the same directory is used repeatedly.
-    """
-    if target.is_file() and not missing_members(target):
-        print(f"Reusing {target.name} (layout is complete)", file=sys.stderr)
-        return
-    if target.is_file():
-        print(f"Discarding {target.name}: layout is incomplete", file=sys.stderr)
-        target.unlink()
+def download(target):
+    """Fetch the archive and check the layout this wrapper and the consumer rely on."""
     print(f"Downloading {MODEL_URL}", file=sys.stderr)
     with urllib.request.urlopen(MODEL_URL, timeout=300) as response, open(target, "wb") as out:
         while True:
@@ -84,7 +78,6 @@ def fetch(target):
             out.write(chunk)
     missing = missing_members(target)
     if missing:
-        target.unlink()
         raise SystemExit(
             "Downloaded archive does not contain the expected AlphaPeptDeep models, "
             f"missing: {', '.join(missing)}. The upstream release tag is mutable; "
@@ -107,7 +100,7 @@ def main():
     bundle = Path(args.install_dir) / value
     bundle.mkdir(parents=True, exist_ok=True)
     target = bundle / ZIP_NAME
-    fetch(target)
+    download(target)
 
     payload = {
         "data_tables": {
