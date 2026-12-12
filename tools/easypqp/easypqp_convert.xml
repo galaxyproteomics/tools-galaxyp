@@ -29,8 +29,8 @@ export XDG_CACHE_HOME=\$PWD/cache &&
 #set $sid = re.sub(r'[^A-Za-z0-9_\-.]', '_', $sid)
 ln -s '$spectra' '${sid}.${spectra.ext}' &&
 ln -s '$idxml' '${sid}.idxml' &&
-#set $fts = "'" + str($fragment_types).replace(' ', '').replace(',', "','") + "'"
-#set $fcs = str($fragment_charges).replace(' ', '')
+#set $fts = ",".join([f"'{x}'" for x in $fragment_types])
+#set $fcs = str($fragment_charges)
 easypqp convert
     --pepxml '${sid}.idxml'
     --spectra '${sid}.${spectra.ext}'
@@ -55,7 +55,9 @@ mv '${sid}.peakpkl' '$peaks'
         <param name="idxml" type="data" format="idxml" label="PSM identification file (idXML)" help="OpenMS idXML with PSM identifications including target-decoy annotated protein accessions, as produced by OpenMS search engine adapters (Comet, MSGF+, MSFragger, Sage) or by mhcquant/Philosopher. pepXML results are not supported by this wrapper: convert them to idXML first (e.g. with OpenMS IDFileConverter) or use the easypqp command line tools directly."/>
         <param name="spectra" type="data" format="mzml,mzxml,mgf" label="Spectra file" help="mzML, mzXML, or MGF matching the identification file. The dataset name is used as the run name in the generated pickles."/>
         <param name="unimod" type="data" format="xml" optional="true" label="UniMod XML database" help="Optional custom UniMod database. By default the UniMod database shipped with EasyPQP is used."/>
-        <param name="exclude_range" type="text" value="-1.5,3.5" label="Exclude mass difference range (Da)" help="Mass differences within this range will not be mapped to UniMod modifications."/>
+        <param name="exclude_range" type="text" value="-1.5,3.5" label="Exclude mass difference range (Da)" help="Mass differences within this range will not be mapped to UniMod modifications.">
+            <validator type="regex" message="Two comma-separated numbers, e.g. -1.5,3.5">^\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*$</validator>
+        </param>
         <param name="max_delta_unimod" type="float" value="0.02" label="Maximum delta mass for UniMod annotation (Da)"/>
         <param name="max_delta_ppm" type="float" value="15" label="Maximum delta mass for annotation (ppm)"/>
         <param name="enable_unannotated" type="boolean" truevalue="--enable_unannotated" falsevalue="--no-enable_unannotated" checked="false" label="Map unannotated delta masses" help="Enable mapping of delta masses that are not annotated in the identification file."/>
@@ -68,13 +70,20 @@ mv '${sid}.peakpkl' '$peaks'
             <option value="y" selected="true">y</option>
             <option value="z">z</option>
         </param>
-        <param name="fragment_charges" type="text" value="1,2,3,4" label="Fragment ion charges" help="Comma-separated list of allowed fragment ion charges, e.g. 1,2,3,4."/>
+        <param name="fragment_charges" type="text" value="1,2,3,4" label="Fragment ion charges" help="Comma-separated list of allowed fragment ion charges. Any charge up to the precursor charge is generated, so this is a free list rather than a fixed set (upstream default: 1,2,3,4).">
+            <validator type="regex" message="Comma-separated charge states, e.g. 1,2,3,4">^\d+(,\d+)*$</validator>
+        </param>
         <param name="enable_specific_losses" type="boolean" truevalue="--enable_specific_losses" falsevalue="--no-enable_specific_losses" checked="false" label="Enable specific fragment ion losses"/>
         <param name="enable_unspecific_losses" type="boolean" truevalue="--enable_unspecific_losses" falsevalue="--no-enable_unspecific_losses" checked="false" label="Enable unspecific fragment ion losses"/>
         <param name="max_psm_pep" type="float" value="0.5" label="Maximum posterior error probability (PEP) for a PSM"/>
         <param name="precision_digits" type="integer" value="6" label="Precision (digits) for reported product m/z" help="Number of digits for the product m/z of the theoretical transitions. Lower values collapse more identical fragment ions of the same precursor. This should match the precision expected by the downstream consumer of the library."/>
     </inputs>
     <outputs>
+        <!-- pandas pickles, hence format="data": there is no Galaxy datatype for
+             them and pickle is not something to make a datatype of. They hold the
+             two tables EasyPQP Library needs, one row per PSM and one per matched
+             fragment; see the help and the requirements note in macros.xml for the
+             move to parquet once easypqp-rs is on bioconda. -->
         <data name="psms" format="data" label="${spectra.element_identifier.rsplit('.',1)[0]}.psmpkl"/>
         <data name="peaks" format="data" label="${spectra.element_identifier.rsplit('.',1)[0]}.peakpkl"/>
     </outputs>
@@ -128,11 +137,23 @@ PeptideProphet.
 
 **Outputs**
 
-- ``psms``: PSM pickle (``.psmpkl``)
-- ``peaks``: peak pickle (``.peakpkl``)
+Both outputs are ``pandas`` tables serialised with ``DataFrame.to_pickle``.
+Galaxy has no datatype for a pickle (and should not have one: unpickling
+executes code), so they are handed on as opaque ``data`` datasets, and only
+*EasyPQP Library* reads them:
 
-Both files are named after the spectra dataset and are consumed by
-*EasyPQP Library*.
+- ``psms`` (``.psmpkl``): one row per identified spectrum - scan id, modified and
+  naked peptide, precursor charge, retention time (ion mobility where the data
+  has it), protein and gene identifiers, decoy flag, PEP and precursor mass error.
+- ``peaks`` (``.peakpkl``): one row per *matched* fragment of those spectra -
+  precursor m/z, fragment annotation (e.g. ``b1^1``), product m/z and intensity.
+  Fragments are filtered to the theoretical ions within the annotation
+  tolerance, so this is not a raw peak list.
+
+Both files are named after the spectra dataset, and *EasyPQP Library* pairs them
+by that name, so do not rename them between the two steps. The pickle format is
+a portability limit; it is replaced by parquet once ``easypqp-rs`` is available
+from bioconda (see the note in ``macros.xml``).
 
 **Fragment annotations**
 

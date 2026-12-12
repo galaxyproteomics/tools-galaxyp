@@ -11,11 +11,13 @@ bundle is.
 Users are not affected: for them the models come from the data manager, and the
 tool neither downloads nor accepts an uploaded archive.
 
-``--dest`` is the bundle directory named by the selected table row. A job that
-runs in a container may not be able to write into it (the tool's test-data tree is
-mounted read-only), so on failure the models go to ``--fallback`` instead; the
-directory actually used is written to ``--record``, and the command line symlinks
-that one.
+``--dest`` is the bundle directory named by the selected table row. If it already
+holds the six files the loader opens - the round trip case, where the row comes
+from the data manager - nothing is downloaded and nothing is written there. A job
+that runs in a container may not be able to write into it (the tool's test-data
+tree is mounted read-only), so on failure the models go to ``--fallback`` instead;
+the directory actually used is written to ``--record``, and the command line
+symlinks that one.
 """
 
 import argparse
@@ -121,9 +123,17 @@ def main():
     )
     args = parser.parse_args()
 
+    dest = Path(args.dest)
+    # Round trip: when the selected row is a bundle the data manager installed, the
+    # models are already there - and a container job may not even be able to write
+    # into that directory - so leave it alone and only report it.
+    if all((dest / name).is_file() for name in LOADER_FILES):
+        print(f"{dest} already holds the models, nothing to do", file=sys.stderr)
+        Path(args.record).write_text(f"{dest.resolve()}\n", encoding="utf-8")
+        return
+
     archive = download(args.url, Path(ARCHIVE_NAME), args.sha256)
 
-    dest = Path(args.dest)
     for candidate in (dest, Path(args.fallback)):
         try:
             count = extract(archive, candidate)
