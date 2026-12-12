@@ -3,9 +3,11 @@
 <!--The version suffix is pinned to 1 for this tool (the other wrappers use the
     shared @VERSION_SUFFIX@ token): the score:psm/peptide/protein/proteingroup
     parameters are declared optional so that workflows can leave them unset,
-    and fill_ctd.py restores the CTD default (NaN = filter disabled) for empty
-    values.  A future full regeneration should keep this tool at +galaxy1
-    relative to the shared suffix.-->
+    and the command restores the CTD default (NaN = filter disabled) for empty
+    values (WORKAROUND(OpenMS) there).  Both are hand-edited, deliberately
+    wrapper-local so that only the openms_idfilter Tool Shed repository
+    receives a new revision; a future full regeneration must re-add them and
+    keep this tool at +galaxy1 relative to the shared suffix.-->
 <tool id="IDFilter" name="IDFilter" version="@TOOL_VERSION@+galaxy1" profile="@PROFILE@">
   <description>Filters results from protein or peptide identification engines based on different criteria</description>
   <macros>
@@ -49,6 +51,15 @@ mkdir out &&
 set -o pipefail &&
 @EXECUTABLE@ -write_ctd ./ &&
 python3 '$__tool_directory__/fill_ctd.py' '@EXECUTABLE@.ctd' '$args_json' '$hardcoded_json' &&
+## WORKAROUND(OpenMS <= 3.6): empty values of the optional score filters reach
+## the CTD as value="" and OpenMS parses them as an active filter (0) instead
+## of disabling it, silently dropping identifications.  Restore the CTD default
+## (NaN = filter disabled).  The \x22 in the pattern is a double quote.  This
+## lives in the wrapper instead of the shared fill_ctd.py so that only the
+## openms_idfilter Tool Shed repository changes; drop it once OpenMS accepts
+## empty score values.  OpenMS 3.7 also fixes the related -score:type_peptide
+## filtering bug (https://github.com/OpenMS/OpenMS/issues/11013).
+python3 -c 'import re; p = "@EXECUTABLE@.ctd"; s = open(p).read(); s = re.sub(r"(<ITEM name=\x22(?:psm|peptide|protein|proteingroup)\x22[^>]*?value=)(\x22)\x22", r"\g<1>\g<2>nan\g<2>", s); open(p, "w").write(s)' &&
 @EXECUTABLE@ -ini @EXECUTABLE@.ctd
 -in
 'in/${re.sub("[^\w\-_]", "_", $in.element_identifier)}.$gxy2omsext($in.ext)'
@@ -6489,9 +6500,10 @@ python3 '$__tool_directory__/fill_ctd.py' '@EXECUTABLE@.ctd' '$args_json' '$hard
     </test>
     <!-- Regression test (tools-galaxyp, not an upstream TOPP test): the optional
          score filters must fall back to their CTD default (NaN = filter disabled)
-         when left empty.  Without the fill_ctd.py empty-value guard the empty
-         string reaches OpenMS as an active filter value and silently drops the
-         protein (accession Q824A5) and its peptide references. -->
+         when left empty.  Without the empty-value normalizer (WORKAROUND(OpenMS)
+         in the command) the empty string reaches OpenMS as an active filter value
+         and silently drops the protein (accession Q824A5) and its peptide
+         references. -->
     <test expect_num_outputs="2">
       <section name="adv_opts">
         <param name="remove_duplicate_psm" value="false"/>
@@ -6508,9 +6520,9 @@ python3 '$__tool_directory__/fill_ctd.py' '@EXECUTABLE@.ctd' '$args_json' '$hard
       </output>
       <section name="score">
         <!-- value_json="null": an unset optional float arrives in the tool's JSON as
-             null, which fill_ctd.py normalizes to the empty string before applying the
-             empty-value guard - the exact path this regression test exercises. A bare
-             value="" would fail planemo's float test-case validation. -->
+             null, which fill_ctd.py normalizes to the empty string - the exact path
+             the empty-value normalizer (WORKAROUND(OpenMS) in the command) handles.
+             A bare value="" would fail planemo's float test-case validation. -->
         <param name="psm" value_json="null"/>
         <param name="peptide" value_json="null"/>
         <param name="protein" value_json="null"/>
@@ -6520,6 +6532,10 @@ python3 '$__tool_directory__/fill_ctd.py' '@EXECUTABLE@.ctd' '$args_json' '$hard
       <output name="ctd_out" ftype="xml">
         <assert_contents>
           <is_valid_xml/>
+          <has_text text='name="psm" value="nan"'/>
+          <has_text text='name="peptide" value="nan"'/>
+          <has_text text='name="protein" value="nan"'/>
+          <has_text text='name="proteingroup" value="nan"'/>
         </assert_contents>
       </output>
       <assert_stdout>
