@@ -1,14 +1,13 @@
 #!/usr/bin/env python
 """Install the AlphaPeptDeep pretrained models as a Galaxy data manager bundle.
 
-Unlike MS2PIP, AlphaPeptDeep publishes no checksums and the model zip is served
-from a mutable release tag, so a bundle cannot be verified against an upstream
-truth. What can be checked is the layout the consumer relies on: peptdeep's own
-``is_model_zip`` accepts a zip that contains ``generic/ms2.pth``, and
-``ModelManager.load_installed_models`` loads exactly ``generic/ms2.pth``,
-``generic/rt.pth``, ``generic/ccs.pth`` and ``generic/charge.pth``. Those four
-members are therefore required, and the observed SHA-256 of the zip is recorded
-in the data table so a bundle stays auditable after the tag moves.
+Unlike MS2PIP, AlphaPeptDeep publishes no checksums, and the archive is served from
+a mutable release tag. This data manager therefore pins the digest of the archive it
+was written against and refuses anything else, so an installed bundle is always the
+bytes whose layout was validated: peptdeep's own ``is_model_zip`` accepts a zip that
+contains ``generic/ms2.pth``, and ``ModelManager.load_installed_models`` loads
+exactly ``generic/ms2.pth``, ``generic/rt.pth``, ``generic/ccs.pth`` and
+``generic/charge.pth``. The verified digest is also recorded in the data table.
 
 The archive is installed under the output's extra files, and the path recorded in
 the table is relative to it: data_manager_conf.xml moves the directory to
@@ -39,6 +38,15 @@ ZIP_NAME = "pretrained_models_v3.zip"
 #: layout, a peptdeep patch release does not.
 MODEL_VERSION = re.search(r"pretrained_models_(.+)\.zip", ZIP_NAME).group(1)
 
+#: Digest of the archive this data manager was written against, as served on
+#: 2026-12-04 (28715854 bytes). AlphaPeptDeep publishes no checksum and serves the
+#: archive from a mutable release tag, so this is the only way to tell a verified
+#: install from one of different bytes: it is the identity of the weight set whose
+#: layout was validated against what peptdeep 1.4.1 loads. Verification is
+#: deliberately strict - if upstream republishes the tag, this manager refuses to
+#: install, and the version suffix is bumped once the new archive has been reviewed.
+MODEL_SHA256 = "345cb24154843ad320181b6feaeaf6e7a284d88f1b52dfe9648e0aa5d594b958"
+
 # The four members ModelManager.load_installed_models loads; generic/ms2.pth is
 # also the marker peptdeep's is_model_zip() tests for.
 MODEL_FILES = (
@@ -68,7 +76,7 @@ def missing_members(path):
 
 
 def download(target):
-    """Fetch the archive and check the layout this wrapper and the consumer rely on."""
+    """Fetch the archive and verify it is the one this data manager was built for."""
     print(f"Downloading {MODEL_URL}", file=sys.stderr)
     with urllib.request.urlopen(MODEL_URL, timeout=300) as response, open(target, "wb") as out:
         while True:
@@ -76,6 +84,18 @@ def download(target):
             if not chunk:
                 break
             out.write(chunk)
+    actual = sha256(target)
+    if actual != MODEL_SHA256:
+        raise SystemExit(
+            "The archive served at "
+            f"{MODEL_URL} is not the one this data manager was written against:\n"
+            f"  expected sha256 {MODEL_SHA256}\n"
+            f"  got      sha256 {actual}\n"
+            "The release tag is mutable. Review the new archive, then update "
+            "MODEL_SHA256 and bump the version suffix of this data manager."
+        )
+    # Implied by the digest, but it fails with a clearer message when someone bumps
+    # MODEL_SHA256 for an archive whose layout does not match what the wrapper expects.
     missing = missing_members(target)
     if missing:
         raise SystemExit(
