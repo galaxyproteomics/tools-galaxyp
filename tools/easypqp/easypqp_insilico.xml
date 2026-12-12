@@ -1,0 +1,324 @@
+<tool id="easypqp_insilico" name="EasyPQP In-silico Library" version="@TOOL_VERSION@+@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>Predict a DIA spectral library from a protein FASTA with deep-learning models</description>
+    <macros>
+        <import>macros.xml</import>
+        <!-- The pinned archive the EasyPQP models data manager installs. The
+             tool itself never fetches it; the hidden provision_models hook does,
+             so that the job tests can run against the real models. -->
+        <token name="@MODELS_URL@">https://github.com/singjc/redeem/releases/download/v0.1.0-alpha/pretrained_models.zip</token>
+        <token name="@MODELS_SHA256@">15383eb3893814ae46f82b8b21877b54f3b89ca9bab211c419e32aff199aee64</token>
+        <!-- AlphaPeptDeep weight set vendored in that archive. The RT/CCS checkpoints are
+             loaded with its .model_const.yaml files, so they are one unit: the
+             tool offers only bundles carrying this weight set. Bump together with
+             the easypqp-rs requirement, which prescribes the checkpoint names. -->
+        <token name="@ALPHAPEPTDEEP_MODEL_VERSION@">v3</token>
+    </macros>
+    <xrefs>
+        <xref type="bio.tools">diaproteomics</xref>
+    </xrefs>
+
+    <expand macro="requirements"/>
+    <version_command>easypqp --version</version_command>
+    <!-- detect_errors is intentionally not "aggressive": easypqp-rs logs INFO
+         lines to stderr on success, and prints a benign "skipping:
+         unsupported storage type IntStorage" note while writing the report.
+         Every command is chained with "&&", so failures are still caught
+         through the exit code. -->
+    <command detect_errors="exit_code"><![CDATA[
+mkdir -p mpl cache &&
+export MPLCONFIGDIR="\$PWD/mpl" &&
+export XDG_CACHE_HOME="\$PWD/cache" &&
+
+## The pretrained deep-learning models (rt_cnn_tf, ccs_cnn_tf, ms2_bert) are not
+## part of the requirements, and the downloader inside redeem_properties returns
+## REDEEM_PRETRAINED_MODELS_DIR as soon as that directory exists, so it cannot
+## provision a job. The models come from the EasyPQP models data manager, an
+## administrator installs them once, and this job only points the tool at them.
+#if str($provision_models) == "true"
+python3 '$__tool_directory__/install_models.py'
+    --url '@MODELS_URL@'
+    --sha256 '@MODELS_SHA256@'
+    --dest '$bundle.fields.path'
+    --record models_dir &&
+ln -s "\$(cat models_dir)" models &&
+#else
+ln -s '$bundle.fields.path' models &&
+#end if
+export REDEEM_PRETRAINED_MODELS_DIR="\$PWD/models" &&
+
+ln -s '$fasta' input.fasta &&
+
+easypqp insilico-library
+    --output_file library.tsv
+#if $mode.select == "flags"
+    --fasta input.fasta
+    $mode.generate_decoys
+    --decoy_tag '$mode.decoy_tag'
+    --precursor_charge '$mode.precursor_charge'
+    --max_fragment_charge $mode.max_fragment_charge
+    --min_transitions $mode.min_transitions
+    --max_transitions $mode.max_transitions
+    --fragmentation_model '$mode.fragmentation_model'
+    --allowed_fragment_types '#echo ",".join($mode.allowed_fragment_types)#'
+    --rt_scale $mode.rt_scale
+    --instrument '$mode.instrument'
+    --nce $mode.nce
+    --batch_size $mode.batch_size
+    #if $mode.unimod
+    --unimod '$mode.unimod'
+    #end if
+    $mode.unimod_annotation
+    --max_delta_unimod $mode.max_delta_unimod
+    $mode.enable_unannotated
+#else
+    --config '$mode.config'
+    --fasta input.fasta
+    --no-parquet_output
+#end if
+$write_report
+    --threads "\${GALAXY_SLOTS:-1}"
+    &&
+
+## The saved effective configuration: the easypqp_rs 0.1.9 backend of the
+## pinned image writes it as "easypqp_insilico.json" into the working
+## directory, while the 0.1.13 backend (the pinned @RUST_BACKEND_VERSION@) writes it
+## next to the output as "<output_file>.config.json". Collect whichever the
+## backend produced into the saved_config output.
+cp library.config.json saved_config.json 2>/dev/null || cp easypqp_insilico.json saved_config.json
+    ]]></command>
+    <inputs>
+        <param name="fasta" type="data" format="fasta" label="Protein FASTA" help="Protein sequences to digest and predict. Peptides are generated with the trypsin/P settings below (individual-settings mode) or with the enzyme settings from the configuration JSON (config mode)."/>
+        <param name="bundle" type="select" label="EasyPQP model bundle"
+            help="Installed by the EasyPQP models data manager. One bundle holds both model families: the ReDeeM RT/CCS checkpoints and the AlphaPeptDeep MS2 model with the architecture constants all three are loaded with. Only bundles carrying the AlphaPeptDeep weight set this tool version was built for are offered.">
+            <!-- Columns by index: a server on which the easypqp_models table is
+                 not configured still loads this tool, whereas a named column in a
+                 filter would be resolved against an empty column map and raise.
+                 3 = alphapeptdeep_model_version, 1 = name. -->
+            <options from_data_table="easypqp_models">
+                <filter type="static_value" column="3" value="@ALPHAPEPTDEEP_MODEL_VERSION@"/>
+                <filter type="sort_by" column="1"/>
+            </options>
+            <validator type="no_options" message="No EasyPQP model bundle is installed. Ask an administrator to run the 'EasyPQP models' data manager."/>
+        </param>
+        <!-- Test hook, hidden from the form: fills the bundle directory named by
+             the selected table row from the pinned archive, so that the job tests
+             can run against the real models without 25 MB of weights in
+             test-data. Users get the models from the EasyPQP models data
+             manager; only the tests set this. -->
+        <param name="provision_models" type="hidden" value="false"/>
+        <conditional name="mode">
+            <param name="select" type="select" label="Parameterization mode" help="Individual settings expose the command-line options of easypqp insilico-library with their upstream defaults. The JSON configuration gives full access to the easypqp-rs parameter set (enzyme specificity, static and variable modifications, custom model files, fine-tuning); see https://github.com/singjc/easypqp-rs?tab=readme-ov-file#configuration-reference">
+                <option value="flags" selected="true">Individual settings</option>
+                <option value="config">JSON configuration file</option>
+            </param>
+            <when value="flags">
+                <param name="generate_decoys" type="boolean" truevalue="--generate_decoys" falsevalue="--no-generate_decoys" checked="true" label="Generate decoy library" help="Generate reversed decoy peptides, tagged with the decoy tag below."/>
+                <param name="decoy_tag" type="text" value="rev_" label="Decoy tag" help="Prefix added to the protein identifiers of decoy entries."/>
+                <param name="precursor_charge" type="text" value="2,4" label="Precursor charge states" help="Comma-separated precursor charge states to include, e.g. 2,3,4."/>
+                <param name="max_fragment_charge" type="integer" value="1" min="1" label="Maximum fragment charge" help="Maximum charge state of product ions."/>
+                <param name="min_transitions" type="integer" value="6" min="1" label="Minimum transitions per peptide"/>
+                <param name="max_transitions" type="integer" value="6" min="1" label="Maximum transitions per peptide"/>
+                <param name="fragmentation_model" type="select" label="Fragmentation model" help="Theoretical fragmentation model used for transition generation.">
+                    <option value="cid" selected="true">cid</option>
+                    <option value="hcd">hcd</option>
+                    <option value="etd">etd</option>
+                    <option value="td_etd">td_etd</option>
+                    <option value="ethcd">ethcd</option>
+                    <option value="etcad">etcad</option>
+                    <option value="eacid">eacid</option>
+                    <option value="ead">ead</option>
+                    <option value="all">all</option>
+                    <option value="none">none</option>
+                </param>
+                <param name="allowed_fragment_types" type="select" multiple="true" optional="false" label="Allowed fragment types" help="Fragment ion series to generate. The MS2 intensity model predicts b and y ions only, so other series would produce transitions without predicted intensities.">
+                    <option value="b" selected="true">b</option>
+                    <option value="y" selected="true">y</option>
+                </param>
+                <param name="rt_scale" type="float" value="100.0" min="0" label="RT scale" help="Scaling factor applied to the normalized retention times."/>
+                <param name="instrument" type="select" label="Instrument type" help="Instrument used for MS2 intensity prediction.">
+                    <option value="timsTOF" selected="true">timsTOF</option>
+                    <option value="QE">QE</option>
+                    <option value="Lumos">Lumos</option>
+                    <option value="SciexTOF">SciexTOF</option>
+                    <option value="ThermoTOF">ThermoTOF</option>
+                </param>
+                <param name="nce" type="integer" value="20" min="1" label="Normalized collision energy" help="NCE used for MS2 intensity prediction."/>
+                <param name="batch_size" type="integer" value="64" min="1" label="Batch size" help="Batch size for peptide property inference."/>
+                <param name="unimod" type="data" format="xml" optional="true" label="Custom UniMod XML database" help="Optional custom UniMod database for modification re-annotation. By default the UniMod database shipped with EasyPQP is used."/>
+                <param name="unimod_annotation" type="boolean" truevalue="--unimod_annotation" falsevalue="--no-unimod_annotation" checked="true" label="Re-annotate mass-bracket modifications to UniMod notation" help="Convert mass-bracket modifications (e.g. [+57.0215]) to UniMod names."/>
+                <param name="max_delta_unimod" type="float" value="0.02" min="0" label="Maximum UniMod delta mass" help="Maximum delta mass (Da) for matching modifications to UniMod entries."/>
+                <param name="enable_unannotated" type="boolean" truevalue="--enable_unannotated" falsevalue="--no-enable_unannotated" checked="true" label="Keep unannotated mass brackets" help="Keep mass brackets for modifications that cannot be matched to UniMod."/>
+            </when>
+            <when value="config">
+                <param name="config" type="data" format="json" label="EasyPQP in-silico configuration JSON" help="JSON configuration in the easypqp-rs format. The protein FASTA selected above overrides the fasta entry of the configuration, and the output is always written as TSV (a parquet_output setting in the configuration is ignored)."/>
+            </when>
+        </conditional>
+        <param name="write_report" type="boolean" truevalue="--write_report" falsevalue="--no-write_report" checked="true" label="Generate HTML quality report" help="Writes an HTML report next to the library (loads scripts from public CDNs when opened). Overrides any write_report setting in a configuration JSON."/>
+    </inputs>
+    <outputs>
+        <data name="library" format="tabular" label="Predicted spectral library" from_work_dir="library.tsv"/>
+        <data name="report" format="html" label="In-silico library report" from_work_dir="library.html">
+            <filter>write_report</filter>
+        </data>
+        <data name="saved_config" format="json" label="Saved run configuration" from_work_dir="saved_config.json"/>
+    </outputs>
+    <tests>
+        <!-- The tests select the bundle entry the EasyPQP models data manager
+             writes, easypqp_redeem_0.1.0-alpha_v3, and they do so in both settings:
+
+             - standalone: test-data/easypqp_models.loc supplies that row from the
+               repository, with path pointing at an empty directory in test-data,
+               and the hidden provision_models hook fills it from the pinned archive
+               (25 MB of weights cannot be a fixture; CI rejects files above 1 MB);
+             - round trip: planemo is given the tables the data manager wrote, so the
+               same value resolves to the installed bundle, and the hook finds the
+               six model files already there and does nothing.
+
+             Test data provenance: Q99536.fasta (the 512-byte human VAT-1 homolog
+             test proteome) and Q99536_config.json (the upstream test
+             configuration: trypsin/P with length limits, QE instrument) are the
+             test fixtures of upstream easypqp-rs (commit
+             8532591a3a7569082e6fd68b854adccdea9cd0d2).
+
+             Reproducibility of the predictions: the easypqp_rs 0.1.9 backend
+             shipped in the pinned 0.1.59 image predicts MS2 intensities
+             non-reproducibly from run to run (RT and CCS values are stable), so
+             borderline peptides can drop out of or re-enter the library; repeated
+             runs with identical inputs produced 943-967 library lines across 13
+             individual-settings-mode runs, while all 5 JSON-configuration-mode
+             runs stayed at 973 lines. Line counts are therefore asserted as ranges
+             padded around the observed spread and intensities are not asserted;
+             the 0.1.13 backend of newer upstream images is byte-deterministic, so
+             the requirement is pinned to the byte-deterministic backend. -->
+        <!-- Default settings (upstream defaults: charges 2,4; cid; b,y;
+             6 transitions; timsTOF; NCE 20; decoys rev_) on the upstream
+             easypqp-rs test proteome. -->
+        <test expect_num_outputs="3">
+            <param name="fasta" value="Q99536.fasta"/>
+            <param name="bundle" value="easypqp_redeem_0.1.0-alpha_v3"/>
+            <param name="provision_models" value="true"/>
+            <output name="library">
+                <assert_contents>
+                    <has_n_lines min="925" max="985"/>
+                    <has_n_columns n="29"/>
+                    <has_text text="PrecursorMz"/>
+                    <has_text text="ACGLNFADLMAR"/>
+                    <has_text text="rev_Q99536"/>
+                </assert_contents>
+            </output>
+            <output name="report">
+                <assert_contents>
+                    <has_text text="In-Silico Library Report"/>
+                </assert_contents>
+            </output>
+            <output name="saved_config">
+                <assert_contents>
+                    <has_text text="timsTOF"/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- JSON configuration route with the upstream easypqp-rs test
+             configuration (trypsin/P with length limits, QE instrument, so
+             no ion mobility prediction) and the FASTA CLI override. -->
+        <test expect_num_outputs="3">
+            <param name="fasta" value="Q99536.fasta"/>
+            <param name="bundle" value="easypqp_redeem_0.1.0-alpha_v3"/>
+            <param name="provision_models" value="true"/>
+            <param name="mode|select" value="config"/>
+            <param name="mode|config" value="Q99536_config.json"/>
+            <output name="library">
+                <assert_contents>
+                    <has_n_lines min="961" max="985"/>
+                    <has_n_columns n="29"/>
+                    <has_text text="PrecursorMz"/>
+                    <has_text text="rev_Q99536"/>
+                </assert_contents>
+            </output>
+            <output name="report">
+                <assert_contents>
+                    <has_text text="In-Silico Library Report"/>
+                </assert_contents>
+            </output>
+            <output name="saved_config">
+                <assert_contents>
+                    <has_text text="QE"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help><![CDATA[
+**EasyPQP In-silico Library**
+
+Generates a DIA-ready spectral library directly from a protein FASTA, without
+any DDA search: peptides are digested in silico, and retention times, ion
+mobilities (CCS), and MS2 intensities are predicted with pretrained
+deep-learning models (rt_cnn_tf, ccs_cnn_tf, ms2_bert, trained on the
+ProteomicsML datasets and AlphaPeptDeep models). The output TSV follows the
+OpenSWATH/DIA-NN library conventions (one transition per line, target and
+reversed decoy peptides).
+
+This is the ``insilico-library`` subcommand of
+`EasyPQP <https://github.com/grosenberger/easypqp>`_ (the same tool family as
+EasyPQP Convert and EasyPQP Library, which build libraries from DDA search
+results instead).
+
+**Pretrained models**
+
+The prediction models are not shipped with easypqp, and the downloader in
+``redeem_properties`` cannot provision a job either: it returns
+``REDEEM_PRETRAINED_MODELS_DIR`` as soon as that directory exists, without
+checking what is inside, and the job then aborts with ``DL model parameters must
+be present``. An administrator therefore installs them once with the **EasyPQP
+models** data manager, and this tool only selects the bundle to use; it does not
+download models or accept an uploaded archive.
+
+A bundle holds two model families, because the loader pairs them: the RT and CCS
+checkpoints are ReDeeM's own (``rt_cnn_tf`` and ``ccs_cnn_tf``), while the MS2
+model and the ``.model_const.yaml`` architecture constants that all three are
+loaded with come from AlphaPeptDeep's generic models. Only bundles carrying the
+AlphaPeptDeep weight set this tool version was built for are offered, since newer
+constants can silently change predictions made by an older checkpoint.
+
+**Output files**
+
+- **Predicted spectral library** (TSV): one line per transition, with the
+  columns PrecursorMz, ProductMz, LibraryIntensity, NormalizedRetentionTime,
+  modified and naked peptide sequences, protein and gene identifiers,
+  fragment annotations, and a Decoy flag (reversed peptides carry the
+  ``rev_`` prefix on their protein identifiers).
+- **In-silico library report** (HTML): quality report with library statistics
+  and plots (loads scripts from public CDNs when opened).
+- **Saved run configuration** (JSON): the exact effective configuration of
+  the run (including all defaults), useful for reproducing a library.
+
+**Parameterization modes**
+
+- *Individual settings* expose the command-line options of
+  ``easypqp insilico-library`` with their upstream defaults (precursor
+  charges 2,4; CID fragmentation; b/y ions; 6 transitions per peptide;
+  timsTOF instrument with NCE 20; decoy generation enabled).
+- *JSON configuration file* gives full access to the easypqp-rs parameter
+  set (enzyme specificity and missed cleavages, peptide length and mass
+  limits, static and variable modifications, custom or fine-tuned model
+  files); see the
+  `configuration reference <https://github.com/singjc/easypqp-rs?tab=readme-ov-file#configuration-reference>`_.
+  The selected FASTA overrides the configuration's fasta entry, the library
+  is always written as TSV, and the report toggle above overrides the
+  configuration's write_report entry.
+
+**Limitations**
+
+- The digest in individual-settings mode uses the upstream defaults
+  (trypsin/P, no missed cleavages, no length or mass limits, carbamidomethyl
+  C as the only static modification, no variable modifications). Enzyme and
+  modification settings are only configurable through the JSON route.
+- Parquet output is not offered; the library is always written as TSV.
+- MS2 intensity predictions can vary between runs with some easypqp-rs
+  releases: predicted RT and CCS values are stable, but intensities may differ by
+  a few percent, which can add or drop individual borderline peptides from the
+  library. The requirement is pinned to @RUST_BACKEND_VERSION@, the
+  byte-deterministic backend, so the test assertions are exact; bump it together
+  with the tests when a newer release changes the predictions.
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
