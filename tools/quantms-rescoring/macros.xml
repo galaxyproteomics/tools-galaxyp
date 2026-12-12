@@ -1,0 +1,160 @@
+<macros>
+    <token name="@TOOL_VERSION@">0.0.25</token>
+    <token name="@VERSION_SUFFIX@">0</token>
+    <!-- 25.1 is the lowest profile that is safe here, not the newest that loads:
+         the only release-bound piece is the safetensors datatype, which core has
+         from 25.0.4 on, and the markdown help needs 24.2. Nothing in the suite
+         uses a 25.1+/26.x feature, so a higher profile would only lock out
+         instances that can run these tools. tools/openms, which produces the same
+         idparquet bundles, uses the same profile. -->
+    <token name="@PROFILE@">25.1</token>
+    <!-- The model bundles a tool may use are bound to the library release that
+         reads them: ms2pip validates every file against SHA-1 digests compiled
+         into the installed release, and AlphaPeptDeep's archive layout is what
+         peptdeep 1.4.1 loads. These tokens pin that binding and filter the bundle
+         selects, so requirement and data cannot drift apart. -->
+    <token name="@MS2PIP_VERSION@">4.2</token>
+    <!-- The weights are versioned independently of peptdeep: the archive is
+         pretrained_models_v3.zip. Bundles are keyed on that version, because a v4
+         archive could change the layout this wrapper validates, while a peptdeep
+         patch release does not. The data manager records both. -->
+    <token name="@PEPTDEEP_MODEL_VERSION@">v3</token>
+
+    <xml name="requirements">
+        <requirements>
+            <!-- Upstream ships no current Bioconda recipe (0.0.10 there, 0.0.25
+                 here), so the image is the dependency. 0.0.25 is
+                 sha256:ef72c2e65a1b4439e967ccad21796e106d6f15cba7fb06b0bbb45c56848e8a7f
+                 and is linux/amd64 only. It pins ms2pip 4.2.0, peptdeep 1.4.1,
+                 ms2rescore 3.2.1, pyopenms 3.4.0 and DeepLC 3.1.13. -->
+            <container type="docker">ghcr.io/bigbio/quantms-rescoring:@TOOL_VERSION@</container>
+        </requirements>
+    </xml>
+
+    <!-- quantms-rescoring has no publication of its own; it is the rescoring step
+         of the quantms pipeline. Tools that use a prediction model yield its
+         citation: MS2Rescore 10.1021/acs.jproteome.3c00785, MS2PIP
+         10.1093/nar/gkad335, DeepLC 10.1038/s41592-021-01301-5, AlphaPeptDeep
+         10.1038/s41467-022-34904-3. -->
+    <xml name="citations">
+        <citations>
+            <citation type="doi">10.1038/s41592-024-02343-1</citation>
+            <yield/>
+        </citations>
+    </xml>
+
+    <xml name="creator">
+        <creator>
+            <person givenName="Matthias" familyName="Bernt" url="https://github.com/bernt-matthias"
+                identifier="https://orcid.org/0000-0003-3763-0797"/>
+        </creator>
+    </xml>
+
+    <!-- An OpenMS identification bundle (`.idparquet`) is a directory of four
+         Parquet tables, and the CLIs take a directory. Galaxy has no directory
+         datatype, so the four tables are selected as four Parquet datasets under
+         their own file names and staged back into one directory. The staging
+         script validates that exactly those four names arrive, because the reader
+         requires them verbatim. -->
+    <xml name="idparquet_input">
+        <param name="idparquet" type="data" multiple="true" format="parquet"
+            label="Identification bundle tables (idparquet)"
+            help="The four tables of an OpenMS .idparquet bundle — psms.parquet, proteins.parquet, protein_groups.parquet and search_params.parquet — as written by the OpenMS search adapters, IDFileConverter or a previous rescoring step. All four are needed, and the file names must stay as they are: they are how the tables are told apart."/>
+    </xml>
+
+    <!-- One bundle per prediction model. There is no download fallback: the data
+         managers are the only supported way to provide models. -->
+    <xml name="ms2pip_bundle_param">
+        <param name="ms2pip_bundle" type="select" label="MS2PIP model bundle"
+            help="Only bundles installed for ms2pip @MS2PIP_VERSION@ are listed. The bundle determines the fragmentation model, so choose one matching the fragmentation method and labelling chemistry of your data. Installed with the 'MS2PIP models' data manager.">
+            <!-- Columns by index: a server on which the table is not configured
+                 still loads this tool, whereas a named column in a filter is
+                 resolved against an empty column map and raises (Galaxy 26.1).
+                 2 = version. -->
+            <options from_data_table="ms2pip_models">
+                <filter type="regexp" column="2" value="^@MS2PIP_VERSION@(\.|$)"/>
+                <validator type="no_options" message="No MS2PIP model bundle installed for ms2pip @MS2PIP_VERSION@. Install one with the 'MS2PIP models' data manager."/>
+            </options>
+        </param>
+    </xml>
+
+    <xml name="alphapeptdeep_bundle_param">
+        <param name="alphapeptdeep_bundle" type="select" label="AlphaPeptDeep model bundle"
+            help="Only @PEPTDEEP_MODEL_VERSION@ model bundles are listed. Installed with the 'AlphaPeptDeep models' data manager.">
+            <!-- 2 = model_version; by index for the reason given for MS2PIP above. -->
+            <options from_data_table="alphapeptdeep_models">
+                <filter type="regexp" column="2" value="^@PEPTDEEP_MODEL_VERSION@$"/>
+                <validator type="no_options" message="No @PEPTDEEP_MODEL_VERSION@ AlphaPeptDeep model bundle installed. Install one with the 'AlphaPeptDeep models' data manager."/>
+            </options>
+        </param>
+    </xml>
+
+    <!-- Parameters and command fragments both tools share. The section names are
+         part of the contract: @CMD_MS2_TOLERANCE@ resolves $prediction.*, so both
+         tools must keep those parameters in a section called "prediction". -->
+    <xml name="ms2_tolerance_param">
+        <param argument="--ms2_tolerance" type="float" value="0.05" label="Fragment mass tolerance"
+            help="Tolerance used to match predicted to observed fragments. A value that is too tight for the data makes the tool search for a different model.">
+            <validator type="in_range" min="0" exclude_min="true" message="The fragment mass tolerance must be greater than 0"/>
+        </param>
+    </xml>
+
+    <xml name="ms2_tolerance_unit_param">
+        <param argument="--ms2_tolerance_unit" type="select" label="Fragment mass tolerance unit">
+            <option value="Da">Da</option>
+            <option value="ppm">ppm</option>
+        </param>
+    </xml>
+
+    <xml name="calibration_set_size_param">
+        <param argument="--calibration_set_size" type="float" value="0.2" label="Fraction of target PSMs used for calibration and retraining">
+            <validator type="in_range" min="0" max="1" exclude_min="true" message="The calibration fraction must be greater than 0"/>
+        </param>
+    </xml>
+
+    <xml name="consider_modloss_param">
+        <param argument="--consider_modloss" type="boolean" truevalue="--consider_modloss" falsevalue="" checked="false"
+            label="Consider modification-loss ions"
+            help="Mostly useful for phosphopeptide MS2 prediction."/>
+    </xml>
+
+    <token name="@CMD_MS2_TOLERANCE@"><![CDATA[
+    --ms2_tolerance $prediction.ms2_tolerance
+    --ms2_tolerance_unit '$prediction.ms2_tolerance_unit'
+]]></token>
+
+    <!-- The image bakes HOME=/app and PEPTDEEP_HOME=/app, which every job on one
+         node would share, and they are root-owned. Point them at the job working
+         directory. No '#' comment may appear inside this token: Galaxy collapses
+         a '#' line in <command> onto the previous line.
+
+         CUDA_VISIBLE_DEVICES defaults to empty here, in the shell, because the CLI
+         can only do it from inside the command functions: the modules that import
+         torch, tensorflow and alphabase are imported before
+         configure_threading(disable_gpu=True) runs, and TensorFlow initialises
+         CUDA at import time. That failure is fatal on a CPU-only node under
+         detect_errors="aggressive", which is what every Galaxy job is. The env
+         var also covers the worker processes the CLIs spawn.
+
+         The default is not forced, so an administrator can hand a GPU to these
+         tools by setting the variable in the job environment (job_conf.xml,
+         <env id="CUDA_VISIBLE_DEVICES">0</env> on the destination): the shell's
+         :- expansion keeps that value and falls back to empty when nothing is
+         set. -->
+    <token name="@EXPORT_JOB_ENV@"><![CDATA[
+export HOME="\$PWD" XDG_CACHE_HOME="\$PWD/.cache" PEPTDEEP_HOME="\$PWD" MPLCONFIGDIR="\$PWD/.mpl" &&
+export CUDA_VISIBLE_DEVICES="\${CUDA_VISIBLE_DEVICES:-}" &&
+]]></token>
+
+    <token name="@STAGE_ENGINES@"><![CDATA[
+python '$__tool_directory__/idparquet_bundle.py' stage-engines '$inputs' engines &&
+]]></token>
+
+    <!-- The identification option is declared with click's multiple=True, so it
+         takes one path per occurrence: each staged bundle gets its own flag. -->
+    <token name="@IDPARQUET_ARGS@"><![CDATA[
+#for $index in range(len($engines))
+    --idparquet engines/${index}.idparquet
+#end for
+]]></token>
+</macros>

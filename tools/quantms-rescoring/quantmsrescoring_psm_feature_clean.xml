@@ -1,0 +1,155 @@
+<tool id="quantmsrescoring_psm_feature_clean" name="quantms-rescoring psm_feature_clean"
+    version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>remove peptide-spectrum matches whose spectra are missing or unusable</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <required_files>
+        <include path="idparquet_bundle.py"/>
+    </required_files>
+    <version_command>python -c "from importlib.metadata import version; print(version('quantms-rescoring'))"</version_command>
+    <command detect_errors="aggressive"><![CDATA[
+@EXPORT_JOB_ENV@
+@STAGE_ENGINES@
+rescoring psm_feature_clean
+@IDPARQUET_ARGS@
+    --mzml '$mzml'
+    --output output.idparquet
+    ]]></command>
+    <configfiles>
+        <inputs name="inputs" filename="inputs.json" data_style="staging_path_and_source_path"/>
+    </configfiles>
+    <inputs>
+        <repeat name="engines" title="Search engine identification" min="1">
+            <expand macro="idparquet_input"/>
+        </repeat>
+        <param argument="--mzml" type="data" format="mzml" label="Spectrum file"
+            help="The mzML file the PSMs were identified from. A PSM is dropped when its spectrum reference is absent from this file, when the spectrum has no peaks, or when its score is missing or infinite."/>
+    </inputs>
+    <outputs>
+        <collection name="output" type="list" label="${tool.name} on ${on_string}: cleaned identification bundle">
+            <discover_datasets directory="output.idparquet" recurse="true" format="parquet"
+                pattern="(?P&lt;designation&gt;.*)"/>
+        </collection>
+    </outputs>
+    <tests>
+        <!-- comet bundle: drop the PSMs whose spectra are unusable -->
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet" value="comet.idparquet/psms.parquet,comet.idparquet/proteins.parquet,comet.idparquet/protein_groups.parquet,comet.idparquet/search_params.parquet" ftype="parquet"/>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <!-- discover_datasets orders elements by file name, so the assertions
+                 follow that order rather than the order of the tables. -->
+            <output_collection name="output" type="list" count="4">
+                <element name="protein_groups.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+                <element name="proteins.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="10000"/>
+                    </assert_contents>
+                </element>
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="40000"/>
+                    </assert_contents>
+                </element>
+                <element name="search_params.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="10000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <!-- comet and msgf merged into one bundle -->
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet" value="comet.idparquet/psms.parquet,comet.idparquet/proteins.parquet,comet.idparquet/protein_groups.parquet,comet.idparquet/search_params.parquet" ftype="parquet"/>
+            </repeat>
+            <repeat name="engines">
+                <param name="idparquet" value="msgf.idparquet/psms.parquet,msgf.idparquet/proteins.parquet,msgf.idparquet/protein_groups.parquet,msgf.idparquet/search_params.parquet" ftype="parquet"/>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <!-- Size only: the Parquet writer compresses with snappy, so a
+                             text assertion is a lottery and dumps the whole file into the
+                             report when it misses. A merged run is several times larger than
+                             a single-engine one, which is what this threshold encodes. -->
+                        <!-- merged: 53575 bytes, against 43294 for comet alone -->
+                        <has_size min="50000"/>
+                    </assert_contents>
+                </element>
+                <!-- the reader marks a merge by renaming the search engine, but only a
+                     size assertion survives snappy compression, see below -->
+                <element name="search_params.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="12000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <!-- rejected: no search_params.parquet in the bundle -->
+        <test expect_failure="true">
+            <repeat name="engines">
+                <param name="idparquet" value="comet.idparquet/psms.parquet,comet.idparquet/proteins.parquet,comet.idparquet/protein_groups.parquet" ftype="parquet"/>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+## What it does
+
+Filters the peptide-spectrum matches of an OpenMS identification bundle and
+rewrites the bundle unchanged otherwise. A PSM is dropped when
+
+- its spectrum reference is not present in the spectrum file,
+- the spectrum has no peaks, or
+- its score is missing or infinite.
+
+PSMs are also restricted to MS2 spectra. The protein and protein group tables are
+rebuilt from what remains, and the search parameters are carried over.
+
+## Search engine identifications
+
+Add one entry per search engine whose identifications should be merged: for
+example the Comet and the MS-GF+ bundles for the same run. **The order does not
+matter** — the merge priority (Comet, then MS-GF+, then Sage) is read from each
+bundle's `search_params.parquet`.
+
+Engines are merged. Runs are not: everything given to one invocation is treated
+as one identification set.
+
+## Identification bundle
+
+An identification bundle consists of four Parquet tables, written by the OpenMS
+search engine adapters (Comet, MS-GF+, Sage), by OpenMS `IDFileConverter` or by a
+previous step of this suite. The tables are selected as four Parquet datasets,
+keeping their file names — that keeps them visible and inspectable:
+
+- `psms.parquet`
+- `proteins.parquet`
+- `protein_groups.parquet`
+- `search_params.parquet`
+
+All four are required and are validated before the tool runs, so a misnamed or
+missing table is reported as such instead of failing inside the tool.
+
+## Spectrum file
+
+The mzML file must be the one the identifications were searched against: PSMs
+whose spectrum reference is absent from it are removed. Choose the mzML that
+matches the bundles, not a different run of the same experiment.
+
+## Output
+
+A bundle of the same four tables. PSM counts are reported in the tool log.
+    ]]></help>
+    <expand macro="citations"/>
+    <expand macro="creator"/>
+</tool>
