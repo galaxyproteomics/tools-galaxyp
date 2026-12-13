@@ -1,0 +1,103 @@
+<tool id="data_manager_easypqp_models" name="EasyPQP models"
+    version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" tool_type="manage_data" profile="@PROFILE@">
+    <description>download and install the EasyPQP in-silico prediction models</description>
+    <macros>
+        <token name="@TOOL_VERSION@">1.0.0</token>
+        <token name="@VERSION_SUFFIX@">0</token>
+        <token name="@PROFILE@">24.2</token>
+        <!-- The ReDeeM release the loader pins, and the AlphaPeptDeep weight set
+             its archive vendors. Both are recorded in the data table; consumers
+             filter on them because a checkpoint and its constants file are one
+             loadable unit. -->
+        <token name="@REDEEM_VERSION@">0.1.0-alpha</token>
+        <token name="@ALPHAPEPTDEEP_MODEL_VERSION@">v3</token>
+    </macros>
+    <requirements>
+        <requirement type="package" version="3.12">python</requirement>
+    </requirements>
+    <version_command>python -c "import sys; print(sys.version_info[0], sys.version_info[1], sep='.')"</version_command>
+    <command detect_errors="exit_code"><![CDATA[
+python '$__tool_directory__/easypqp_models_install.py'
+    --install-dir '$out_file.extra_files_path/models'
+    --out '$out_file'
+    ]]></command>
+    <outputs>
+        <data name="out_file" format="data_manager_json" label="${tool.name}"/>
+    </outputs>
+    <tests>
+        <!-- Downloads the ~28 MB release asset; there is no smaller origin for
+             the ReDeeM checkpoints. -->
+        <test expect_num_outputs="1">
+            <output name="out_file">
+                <assert_contents>
+                    <has_text text="data_tables"/>
+                    <has_text text="easypqp_models"/>
+                    <has_text text="easypqp_redeem_@REDEEM_VERSION@_@ALPHAPEPTDEEP_MODEL_VERSION@"/>
+                    <has_text text="redeem_version"/>
+                    <has_text text="alphapeptdeep_model_version"/>
+                    <has_text text="20251205_100_epochs_min_max_rt_cnn_tf.safetensors"/>
+                    <has_text text="alphapeptdeep/generic/ms2.pth.model_const.yaml"/>
+                    <!-- relative to the output's extra_files_path, which is where
+                         data_manager_conf.xml resolves it from -->
+                    <has_text text="&quot;path&quot;: &quot;models&quot;"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+## What it does
+
+Installs the pretrained models `easypqp insilico-library` needs and registers
+them in the `easypqp_models` data table, so that the EasyPQP In-silico Library
+tool does not reach the network at run time.
+
+The tools cannot fetch the models themselves: `redeem_properties`, which
+`easypqp-rs` uses for property prediction, returns the existing
+`REDEEM_PRETRAINED_MODELS_DIR` without checking it, so a job only ever sees a
+directory that is already populated correctly.
+
+## Why one bundle and not two
+
+Two model families meet in one directory, and the loader pairs them by file:
+
+| file | role | origin |
+|---|---|---|
+| `redeem/20251205_100_epochs_min_max_rt_cnn_tf.safetensors` | RT | ReDeeM |
+| `redeem/20251205_500_epochs_early_stopped_100_min_max_ccs_cnn_tf.safetensors` | CCS (timsTOF) | ReDeeM |
+| `alphapeptdeep/generic/ms2.pth` | MS2 | AlphaPeptDeep |
+| `alphapeptdeep/generic/{rt,ccs,ms2}.pth.model_const.yaml` | architecture constants | AlphaPeptDeep |
+
+The constants are inputs to the ReDeeM checkpoints as much as to the MS2 model,
+so a ReDeeM checkpoint is only valid together with the AlphaPeptDeep weight set
+it was trained against. The bundle therefore carries both - the rest of the
+`alphapeptdeep/` subtree is installed as well, because it is part of the upstream
+archive and later easypqp-rs releases may read more of it - and the table records
+the two versions separately: `redeem_version` and `alphapeptdeep_model_version`.
+
+## Validation
+
+The archive is the released asset of a versioned ReDeeM tag, so a SHA-256 exists
+and is enforced on every install. After extraction the six files the loader opens
+are required to be present, because the loader itself trusts
+`REDEEM_PRETRAINED_MODELS_DIR` without looking inside it: a bundle missing a
+model is not reported at staging time, only as an opaque error while predicting.
+
+## Storage
+
+The archive is deleted once its files are extracted - it is only the transport.
+An installed bundle therefore holds the models alone - the two ReDeeM checkpoints,
+about 5 MB, plus the AlphaPeptDeep files it extracted - which is all the tool's
+loader reads.
+
+## Versioning
+
+`redeem_version` is the ReDeeM release (`v0.1.0-alpha`); `alphapeptdeep_model_version`
+is the AlphaPeptDeep weight set vendored in it (`v3`). The EasyPQP In-silico
+Library tool offers only bundles whose `alphapeptdeep_model_version` is the one
+it was built for, because newer constants can silently change predictions made
+by an older checkpoint.
+    ]]></help>
+    <citations>
+        <citation type="doi">10.1021/acs.jproteome.1c00123</citation>
+    </citations>
+</tool>
