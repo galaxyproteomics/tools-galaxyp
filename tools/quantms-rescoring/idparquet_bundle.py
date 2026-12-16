@@ -11,7 +11,7 @@ Validation is the point of this script. Without it, a bundle with a missing,
 misnamed, extra or duplicated table reaches pyarrow inside the tool, which fails
 with a message that says nothing about the input the user supplied.
 
-Two commands, because a run has two shapes:
+Commands, grouped by what a run needs:
 
 ``stage``
     one bundle, for the tools whose ``--idparquet`` is not repeatable.
@@ -23,9 +23,11 @@ Two commands, because a run has two shapes:
     MS2PIP ``*.xgboost`` files.
 
 ``stage-transfer``
-    bundles *and* spectra, for the one command that needs both: the spectra have to
-    appear under the file name the bundles refer to, because transfer_learning
-    matches them by `basename(reference_file_name)`.
+    bundles *and* spectra, for the commands that read the spectrum file: the spectra
+    have to appear under the file name the bundles refer to, because MS2Rescore
+    infers the spectrum format from the file name and matches the run by
+    `basename(reference_file_name)`. Galaxy's object-store path ends in ``.dat``,
+    which MS2Rescore rejects as an unsupported spectrum extension.
 
 ``stage-engines``
     one bundle per search engine, for the tools that merge several engines'
@@ -150,8 +152,8 @@ def stage_transfer(inputs_path, engines_root, spectra_root):
     if len(names) > 1:
         fail(
             "the bundles refer to different runs "
-            f"({', '.join(sorted(names))}); this tool trains one model, so submit "
-            "the identifications of a single run"
+            f"({', '.join(sorted(names))}); one spectrum file matches one run, so "
+            "submit the identifications of a single run"
         )
     run_name = names.pop()
 
