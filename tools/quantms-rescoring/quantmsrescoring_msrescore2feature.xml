@@ -1,5 +1,8 @@
+<!-- The version suffix is pinned to 1 for this tool (the other wrappers use the
+     shared @VERSION_SUFFIX@ token), so only the quantmsrescoring_msrescore2feature
+     Tool Shed repository receives a new revision. -->
 <tool id="quantmsrescoring_msrescore2feature" name="quantms-rescoring msrescore2feature"
-    version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    version="@TOOL_VERSION@+galaxy1" profile="@PROFILE@">
     <description>annotate PSMs with predicted and observed rescoring features</description>
     <macros>
         <import>macros.xml</import>
@@ -12,7 +15,7 @@
     <version_command>python -c "from importlib.metadata import version; print(version('quantms-rescoring'))"</version_command>
     <command detect_errors="aggressive"><![CDATA[
 @EXPORT_JOB_ENV@
-@STAGE_ENGINES@
+python '$__tool_directory__/idparquet_bundle.py' stage-transfer '$inputs' engines spectra &&
 python '$__tool_directory__/idparquet_bundle.py' stage-models models
     --ms2pip '$ms2pip.ms2pip_bundle.fields.path'
     --alphapeptdeep '$alphapeptdeep.alphapeptdeep_bundle.fields.path' &&
@@ -21,7 +24,7 @@ python '$__tool_directory__/model_weights.py' to-pth '$alphapeptdeep.retrained_m
 #end if
 rescoring msrescore2feature
 @IDPARQUET_ARGS@
-    --mzml '$mzml'
+    --mzml spectra/*
     --output output.idparquet
     --ms2_model_dir models
     --ms2_model '$ms2pip.ms2pip_bundle.fields.models'
@@ -199,6 +202,41 @@ rescoring msrescore2feature
                 <element name="psms.parquet" ftype="parquet">
                     <assert_contents>
                         <has_size min="35000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <!-- MS2Rescore infers the spectrum format from the path it is given and
+             Galaxy's object-store path ends in .dat. The test data is named like
+             such a path, and AlphaPeptDeep reads the spectrum, so the previous
+             command failed in infer_spectrum_path; staging now links it under the
+             run name from the PSM tables. The stub weights predict without loading
+             the pretrained archive, which keeps the test hermetic. -->
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet" value="comet.idparquet/psms.parquet,comet.idparquet/proteins.parquet,comet.idparquet/protein_groups.parquet,comet.idparquet/search_params.parquet" ftype="parquet"/>
+            </repeat>
+            <param name="mzml" value="dataset_deadbeef.dat" ftype="mzml"/>
+            <param name="feature_generators" value="alphapeptdeep"/>
+            <section name="ms2pip">
+                <param name="ms2pip_bundle" value="ms2pip_4.2.0_TMT"/>
+                <param name="force_model" value="true"/>
+            </section>
+            <section name="alphapeptdeep">
+                <param name="alphapeptdeep_bundle" value="alphapeptdeep_v3_generic_1.4.1"/>
+            </section>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <!-- 118394 bytes with the AlphaPeptDeep features added (33286
+                             before). Size only: snappy compression makes text assertions
+                             a lottery and dumps the whole file into the report when they miss. -->
+                        <has_size min="100000"/>
+                    </assert_contents>
+                </element>
+                <element name="search_params.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="10000"/>
                     </assert_contents>
                 </element>
             </output_collection>
