@@ -69,6 +69,17 @@ if [ ! -d $CTDCONVERTER ]; then
 	git clone -b topic/fix-selects2 https://github.com/bernt-matthias/CTDConverter.git $CTDCONVERTER
 fi
 
+# Apply the local label/help heuristic fixes (split on ':' and ';', lower the
+# split threshold to 30, and stop rstrip('<br>') from eating trailing b/r
+# characters) until they are upstreamed.
+CTDCONVERTER_PATCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ctdconverter-label-help.patch"
+if git -C "$CTDCONVERTER" apply --check "$CTDCONVERTER_PATCH" 2>/dev/null; then
+	git -C "$CTDCONVERTER" apply "$CTDCONVERTER_PATCH"
+elif ! git -C "$CTDCONVERTER" apply --reverse --check "$CTDCONVERTER_PATCH" 2>/dev/null; then
+	echo "CTDConverter label/help patch does not apply to $CTDCONVERTER" >&2
+	exit 1
+fi
+
 ###############################################################################
 ## conversion ctd->xml 
 ###############################################################################
