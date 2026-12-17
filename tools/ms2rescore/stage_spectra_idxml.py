@@ -26,6 +26,8 @@ from pathlib import Path
 import pyopenms as oms
 from ms2rescore.utils import infer_spectrum_path
 
+import check_spectrum_names
+
 
 def main():
     args = sys.argv[1:]
@@ -76,7 +78,8 @@ def main():
 
     target.mkdir(parents=True, exist_ok=True)
     used_stems = set()
-    for source, reference in zip(mzml_paths, spectra_data):
+    stems = []
+    for reference in spectra_data:
         stem = reference.stem
         if stem in used_stems:
             sys.exit(
@@ -89,6 +92,14 @@ def main():
                 "(*?[]); the spectrum files cannot be staged unambiguously."
             )
         used_stems.add(stem)
+        stems.append(stem)
+    # Reject prefix collisions before linking, using the same check as the
+    # identifier-based staging helper of the ms2rescore 4 wrapper.
+    try:
+        check_spectrum_names.check(stems)
+    except ValueError as error:
+        sys.exit(str(error))
+    for source, stem in zip(mzml_paths, stems):
         # The staged copy must carry the run stem and a proper mzML extension:
         # MS2Rescore resolves a run against the directory by globbing
         # '<stem>*', and its extension check would even accept the opaque
