@@ -53,8 +53,8 @@ export OMP_NUM_THREADS="\${GALAXY_SLOTS:-1}"
     OPENBLAS_NUM_THREADS="\${GALAXY_SLOTS:-1}"
     MKL_NUM_THREADS="\${GALAXY_SLOTS:-1}"
     XDG_CACHE_HOME="\$PWD/.cache" &&
-#set $feature_generators = ','.join([str($generator) for $generator in $feature_generation.feature_generators])
-#if 'ms2pip' in $feature_generators and (not str($feature_generation.ms2pip_model) or not $spectrum_path)
+#set $feature_generators = ','.join([str($generator) for $generator in $feature_generators])
+#if 'ms2pip' in $feature_generators and (not str($bundle) or not $spectrum_path)
     python3 -c "import sys; sys.exit('The MS2PIP feature generator requires an MS2PIP model bundle and the mzML spectrum file(s) referenced by the idXML. Select a bundle (an administrator installs bundles with the MS2PIP models data manager) and provide the spectrum files, or deselect the MS2PIP feature generator.')" &&
 #end if
 SPECTRUM_PATH="\$(python3 '$__tool_directory__/stage_spectra_idxml.py' '$psm_file' 'spectra'
@@ -69,12 +69,12 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
     --spectrum_path "\$SPECTRUM_PATH"
     --output_path 'ms2rescore.idXML'
     --feature_generators '$feature_generators'
-    #if str($feature_generation.ms2pip_model)
-        --ms2pip_model '$feature_generation.ms2pip_model.fields.models'
-        --ms2pip_model_dir '$feature_generation.ms2pip_model.fields.path'
+    #if str($bundle)
+        --ms2pip_model '$bundle.fields.models'
+        --ms2pip_model_dir '$bundle.fields.path'
     #end if
-    --ms2_tolerance '$feature_generation.ms2_tolerance'
-    --calibration_set_size '$feature_generation.calibration_set_size'
+    --ms2_tolerance '$prediction.tolerance_value'
+    --calibration_set_size '$prediction.calibration_fraction'
     --rescoring_engine '$rescoring_engine.rescoring_engine'
     #if $rescoring_engine.rescoring_engine == 'mokapot'
         --test_fdr '$rescoring_engine.test_fdr'
@@ -93,23 +93,11 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
         <param argument="--psm_file" type="data" format="idxml" label="Peptide-spectrum matches (idXML)" help="All target and decoy matches without FDR filtering, from a target-decoy search. Decoys are required. Merged idXML files (OpenMS IDMerger with spectra_data and id_merge_index) and single-run idXML files are supported. This tool is restricted to idXML input; the wrapped script also accepts other PSM formats, but its Galaxy wrapper is designed for OpenMS workflows."/>
         <param argument="--spectrum_path" type="data" format="mzml" multiple="true" optional="true" label="Spectrum file(s) (mzML)" help="One mzML file per entry of the idXML's spectra_data list, in the same order. The files are staged under the run names recorded in the idXML, as MS2Rescore requires. Provide a single mzML for idXML files without spectra_data. Only the MS2PIP feature generator reads the spectra, so they can be left empty when MS2PIP is deselected."/>
         <param argument="--fasta_file" type="data" format="fasta" optional="true" label="Protein FASTA (optional)" help="Protein sequences for mokapot's picked-protein FDR estimation. Only used by the mokapot rescoring engine."/>
-        <section name="feature_generation" title="Feature generation" expanded="true">
-            <param argument="--feature_generators" type="select" multiple="true" label="Feature generators" help="Leave empty to only rescore with the numeric features already present in the idXML (e.g. search engine features added by OpenMS PSMFeatureExtractor). Basic features use charge, precursor mass error and the search engine score. MS2PIP needs the mzML spectra; DeepLC needs retention times.">
-                <option value="basic">Basic identification features</option>
-                <option value="ms2pip" selected="true">MS2PIP predicted fragmentation intensities</option>
-                <option value="deeplc" selected="true">DeepLC predicted retention times</option>
-            </param>
-            <param argument="--ms2pip_model" type="select" optional="true" label="MS2PIP model bundle" help="Only bundles installed for ms2pip @MS2PIP_VERSION@ are listed. The bundle determines the MS2PIP fragmentation intensity model, so choose one matching the fragmentation method and labelling chemistry of your data. An administrator installs bundles with the 'MS2PIP models' data manager (the same bundles the ms2rescore tool offers). Only used when the MS2PIP feature generator is selected; leave empty otherwise.">
-                <options from_data_table="ms2pip_models">
-                    <!-- ms2pip repairs a model whose digest does not match the ones compiled
-                         into the installed release, which for a large model means either a
-                         long download or an offline failure. Restrict the list to bundles
-                         built against the release this wrapper pins. -->
-                    <filter type="regexp" column="version" value="^@MS2PIP_VERSION@(\.|$)"/>
-                </options>
-            </param>
-            <param argument="--ms2_tolerance" type="float" value="0.02" min="0" label="Fragment mass tolerance (Da)" help="Mass tolerance used to match observed and predicted fragment ions for the MS2PIP features."/>
-            <param argument="--calibration_set_size" type="float" value="0.15" min="0" max="1" label="DeepLC calibration set size" help="Fraction of target PSMs used to calibrate DeepLC. Set to 0 to use the target PSMs with q-value &lt;= 0.01 instead."/>
+        <expand macro="feature_generators_param" basic_selected="false"/>
+        <expand macro="ms2pip_bundle_param"/>
+        <section name="prediction" title="Feature generation settings" expanded="false">
+            <expand macro="tolerance_value_param" tolerance_help="Mass tolerance used to match observed and predicted fragment ions for the MS2PIP features (in Da)."/>
+            <expand macro="calibration_fraction_param" calibration_min="0" calibration_help="Fraction of target PSMs used to calibrate DeepLC. Set to 0 to use the target PSMs with q-value at most 0.01 instead."/>
         </section>
         <conditional name="rescoring_engine">
             <param argument="--rescoring_engine" type="select" label="Rescoring engine" help="With percolator, only rescoring features are added to the idXML; run OpenMS PercolatorAdapter afterwards to compute scores and q-values. With mokapot, the rescoring is run here and the mokapot scores, q-values and PEPs are written into the idXML. The wrapped adapter defaults to mokapot; this wrapper defaults to percolator to match the nf-core/mhcquant workflow, which runs PercolatorAdapter as a separate step.">
@@ -122,18 +110,17 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
             </when>
         </conditional>
         <section name="advanced" title="Advanced settings" expanded="false">
-            <param argument="--id_decoy_pattern" type="text" value="^DECOY_" label="Decoy protein regular expression" help="Regular expression matched against protein accessions to identify decoy PSMs, e.g. ^DECOY_ for OpenMS DecoyDatabase output. Must match the decoy naming of the search that produced the idXML.">
-                <!-- Regular expressions must reach the wrapped software unchanged:
-                     Galaxy's default sanitizer replaces characters such as | that
-                     are regular expression syntax. Quotes cannot occur in a
-                     sensible decoy pattern and are rejected, so the value can
-                     never break out of any quoting downstream. (The rejection
-                     itself cannot be covered by a tool test: parameter
-                     validation fails before the job runs, and a test case with
-                     an invalid parameter fails planemo's lint.) -->
-                <sanitizer sanitize="false"/>
+            <!-- Regular expressions must reach the wrapped software unchanged:
+                 Galaxy's default sanitizer replaces characters such as | that
+                 are regular expression syntax. Quotes cannot occur in a
+                 sensible decoy pattern and are rejected, so the value can
+                 never break out of any quoting downstream. (The rejection
+                 itself cannot be covered by a tool test: parameter
+                 validation fails before the job runs, and a test case with
+                 an invalid parameter fails planemo's lint.) -->
+            <expand macro="id_decoy_pattern_param" pattern_optional="false" pattern_value="^DECOY_" pattern_help="Regular expression matched against protein accessions to identify decoy PSMs, e.g. ^DECOY_ for OpenMS DecoyDatabase output. Must match the decoy naming of the search that produced the idXML.">
                 <validator type="regex" message="The decoy pattern must not contain single or double quotes.">^[^'"]*$</validator>
-            </param>
+            </expand>
             <param argument="--lower_score_is_better" type="boolean" truevalue="True" falsevalue="False" checked="true" label="Lower score is better" help="Interpretation of the primary search engine score in the idXML (e.g. E-values and q-values are lower-is-better)."/>
         </section>
     </inputs>
@@ -175,10 +162,8 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
         <test expect_num_outputs="4">
             <param name="psm_file" value="ms2rescore_in.idxml"/>
             <param name="spectrum_path" value="ms2rescore_rep1.mzml,ms2rescore_rep2.mzml"/>
-            <section name="feature_generation">
-                <param name="ms2pip_model" value="fixture"/>
-                <param name="feature_generators" value="basic"/>
-            </section>
+            <param name="bundle" value="fixture"/>
+            <param name="feature_generators" value="basic"/>
             <output name="idxml_rescored">
                 <assert_contents>
                     <has_text text="name=&quot;search_engine_score&quot;"/>
@@ -217,10 +202,8 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
         <test expect_num_outputs="4">
             <param name="psm_file" value="ms2rescore_mokapot_in.idxml"/>
             <param name="spectrum_path" value="ms2rescore_rep1.mzml"/>
-            <section name="feature_generation">
-                <param name="ms2pip_model" value="fixture"/>
-                <param name="feature_generators" value="basic"/>
-            </section>
+            <param name="bundle" value="fixture"/>
+            <param name="feature_generators" value="basic"/>
             <conditional name="rescoring_engine">
                 <param name="rescoring_engine" value="mokapot"/>
             </conditional>
@@ -279,10 +262,10 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
                  README). -->
             <param name="psm_file" value="ms2rescore_merged_in.idxml"/>
             <param name="spectrum_path" value="ms2rescore_rep1.mzml,ms2rescore_rep2.mzml"/>
-            <section name="feature_generation">
-                <param name="ms2pip_model" value="fixture"/>
-                <param name="feature_generators" value="deeplc"/>
-                <param name="calibration_set_size" value="0.15"/>
+            <param name="bundle" value="fixture"/>
+            <param name="feature_generators" value="deeplc"/>
+            <section name="prediction">
+                <param name="calibration_fraction" value="0.15"/>
             </section>
             <section name="advanced">
                 <param name="id_decoy_pattern" value="_REVERSED"/>
@@ -310,9 +293,7 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
                  installed. The fixture's decoys carry the _REVERSED suffix, so
                  the decoy pattern is set accordingly. -->
             <param name="psm_file" value="ms2rescore_mokapot_in.idxml"/>
-            <section name="feature_generation">
-                <param name="feature_generators" value="basic"/>
-            </section>
+            <param name="feature_generators" value="basic"/>
             <section name="advanced">
                 <param name="id_decoy_pattern" value="_REVERSED"/>
             </section>
@@ -349,9 +330,7 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
                  runs. -->
             <param name="psm_file" value="ms2rescore_in.idxml"/>
             <param name="spectrum_path" value="ms2rescore_rep1.mzml"/>
-            <section name="feature_generation">
-                <param name="feature_generators" value="basic"/>
-            </section>
+            <param name="feature_generators" value="basic"/>
             <assert_stderr>
                 <has_text text="Provide one mzML file per entry"/>
             </assert_stderr>
@@ -362,9 +341,7 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
                  fail before MS2Rescore runs. -->
             <param name="psm_file" value="ms2rescore_duplicate_runs.idxml"/>
             <param name="spectrum_path" value="ms2rescore_rep1.mzml,ms2rescore_rep2.mzml"/>
-            <section name="feature_generation">
-                <param name="feature_generators" value="basic"/>
-            </section>
+            <param name="feature_generators" value="basic"/>
             <assert_stderr>
                 <has_text text="Duplicate run name"/>
             </assert_stderr>
@@ -399,10 +376,8 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
         <test expect_num_outputs="4">
             <param name="psm_file" value="ms2rescore_mokapot_in.idxml"/>
             <param name="spectrum_path" value="ms2rescore_rep1.mzml"/>
-            <section name="feature_generation">
-                <param name="ms2pip_model" value="immuno-hcd"/>
-                <param name="feature_generators" value="basic,ms2pip"/>
-            </section>
+            <param name="bundle" value="immuno-hcd"/>
+            <param name="feature_generators" value="basic,ms2pip"/>
             <output name="idxml_rescored">
                 <assert_contents>
                     <has_text text="name=&quot;spec_pearson_norm&quot;"/>
@@ -421,10 +396,8 @@ python3 '$__tool_directory__/ms2rescore_cli.py'
             resolution, which only MS2PIP ever performs.
             <param name="psm_file" value="ms2rescore_merged_in.idxml"/>
             <param name="spectrum_path" value="ms2rescore_rep1.mzml,ms2rescore_rep2.mzml"/>
-            <section name="feature_generation">
-                <param name="ms2pip_model" value="immuno-hcd"/>
-                <param name="feature_generators" value="ms2pip"/>
-            </section>
+            <param name="bundle" value="immuno-hcd"/>
+            <param name="feature_generators" value="ms2pip"/>
             <section name="advanced">
                 <param name="id_decoy_pattern" value="_REVERSED"/>
             </section>
