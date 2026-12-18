@@ -1,0 +1,512 @@
+<tool id="ms2rescore_idxml" name="MS2Rescore idXML" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@" license="MIT">
+    <description>add MS2Rescore rescoring features to idXML peptide-spectrum matches (idXML in, idXML out)</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <xrefs>
+        <xref type="bio.tools">ms2rescore</xref>
+    </xrefs>
+    <expand macro="requirements"/>
+    <required_files>
+        <include path="ms2rescore_cli.py"/>
+        <include path="stage_spectra_idxml.py"/>
+    </required_files>
+    <version_command>python -c "from importlib.metadata import version; print(version('ms2rescore'))"</version_command>
+    <!-- This wrapper shares the directory with the ms2rescore tool, which wraps
+         the current MS2Rescore 4 release (tabular output only). The two wrappers
+         pin different requirement versions because MS2Rescore 4 dropped idXML
+         support; the .shed.yml of this directory deploys them as two separate
+         ToolShed repositories.
+         license="MIT" is the license of the vendored adapter ms2rescore_cli.py
+         (see its header for the upstream revision it was taken from); the
+         wrapper itself and the helper script are Apache-2.0 like the rest of
+         this repository. -->
+    <!-- detect_errors=aggressive is safe here: neither a successful run nor a
+         failing helper script prints error:/exception: patterns to the streams
+         while exiting zero, so a successful run never trips the pattern check,
+         while failures swallowed by a library are still caught. -->
+    <command detect_errors="aggressive"><![CDATA[
+export OMP_NUM_THREADS="\${GALAXY_SLOTS:-1}"
+    OPENBLAS_NUM_THREADS="\${GALAXY_SLOTS:-1}"
+    MKL_NUM_THREADS="\${GALAXY_SLOTS:-1}"
+    XDG_CACHE_HOME="\$PWD/.cache" &&
+#set $feature_generators = ','.join([str($generator) for $generator in $feature_generation.feature_generators])
+#if 'ms2pip' in $feature_generators and (not str($feature_generation.ms2pip_model) or not $spectrum_path)
+    python3 -c "import sys; sys.exit('The MS2PIP feature generator requires an MS2PIP model bundle and the mzML spectrum file(s) referenced by the idXML. Select a bundle (an administrator installs bundles with the MS2PIP models data manager) and provide the spectrum files, or deselect the MS2PIP feature generator.')" &&
+#end if
+SPECTRUM_PATH="\$(python3 '$__tool_directory__/stage_spectra_idxml.py' '$psm_file' 'spectra'
+#if $spectrum_path
+    #for $spectrum in $spectrum_path:
+        '$spectrum'
+    #end for
+#end if
+)" &&
+python3 '$__tool_directory__/ms2rescore_cli.py'
+    --psm_file '$psm_file'
+    --spectrum_path "\$SPECTRUM_PATH"
+    --output_path 'ms2rescore.idXML'
+    --feature_generators '$feature_generators'
+    #if str($feature_generation.ms2pip_model)
+        --ms2pip_model '$feature_generation.ms2pip_model.fields.models'
+        --ms2pip_model_dir '$feature_generation.ms2pip_model.fields.path'
+    #end if
+    --ms2_tolerance '$feature_generation.ms2_tolerance'
+    --calibration_set_size '$feature_generation.calibration_set_size'
+    --rescoring_engine '$rescoring_engine.rescoring_engine'
+    #if $rescoring_engine.rescoring_engine == 'mokapot'
+        --test_fdr '$rescoring_engine.test_fdr'
+    #end if
+    --id_decoy_pattern '$advanced.id_decoy_pattern'
+    --lower_score_is_better $advanced.lower_score_is_better
+    --processes "\${GALAXY_SLOTS:-1}"
+    #if $fasta_file
+        --fasta_file '$fasta_file'
+    #end if
+    ]]></command>
+    <configfiles>
+        <inputs name="inputs" filename="inputs.json" data_style="staging_path_and_source_path"/>
+    </configfiles>
+    <inputs>
+        <param argument="--psm_file" type="data" format="idxml" label="Peptide-spectrum matches (idXML)" help="All target and decoy matches without FDR filtering, from a target-decoy search. Decoys are required. Merged idXML files (OpenMS IDMerger with spectra_data and id_merge_index) and single-run idXML files are supported. This tool is restricted to idXML input; the wrapped script also accepts other PSM formats, but its Galaxy wrapper is designed for OpenMS workflows."/>
+        <param argument="--spectrum_path" type="data" format="mzml" multiple="true" optional="true" label="Spectrum file(s) (mzML)" help="One mzML file per entry of the idXML's spectra_data list, in the same order. The files are staged under the run names recorded in the idXML, as MS2Rescore requires. Provide a single mzML for idXML files without spectra_data. Only the MS2PIP feature generator reads the spectra, so they can be left empty when MS2PIP is deselected."/>
+        <param argument="--fasta_file" type="data" format="fasta" optional="true" label="Protein FASTA (optional)" help="Protein sequences for mokapot's picked-protein FDR estimation. Only used by the mokapot rescoring engine."/>
+        <section name="feature_generation" title="Feature generation" expanded="true">
+            <param argument="--feature_generators" type="select" multiple="true" label="Feature generators" help="Leave empty to only rescore with the numeric features already present in the idXML (e.g. search engine features added by OpenMS PSMFeatureExtractor). Basic features use charge, precursor mass error and the search engine score. MS2PIP needs the mzML spectra; DeepLC needs retention times.">
+                <option value="basic">Basic identification features</option>
+                <option value="ms2pip" selected="true">MS2PIP predicted fragmentation intensities</option>
+                <option value="deeplc" selected="true">DeepLC predicted retention times</option>
+            </param>
+            <param argument="--ms2pip_model" type="select" optional="true" label="MS2PIP model bundle" help="Only bundles installed for ms2pip @MS2PIP_VERSION@ are listed. The bundle determines the MS2PIP fragmentation intensity model, so choose one matching the fragmentation method and labelling chemistry of your data. An administrator installs bundles with the 'MS2PIP models' data manager (the same bundles the ms2rescore tool offers). Only used when the MS2PIP feature generator is selected; leave empty otherwise.">
+                <options from_data_table="ms2pip_models">
+                    <!-- ms2pip repairs a model whose digest does not match the ones compiled
+                         into the installed release, which for a large model means either a
+                         long download or an offline failure. Restrict the list to bundles
+                         built against the release this wrapper pins. -->
+                    <filter type="regexp" column="version" value="^@MS2PIP_VERSION@(\.|$)"/>
+                </options>
+            </param>
+            <param argument="--ms2_tolerance" type="float" value="0.02" min="0" label="Fragment mass tolerance (Da)" help="Mass tolerance used to match observed and predicted fragment ions for the MS2PIP features."/>
+            <param argument="--calibration_set_size" type="float" value="0.15" min="0" max="1" label="DeepLC calibration set size" help="Fraction of target PSMs used to calibrate DeepLC. Set to 0 to use the target PSMs with q-value &lt;= 0.01 instead."/>
+        </section>
+        <conditional name="rescoring_engine">
+            <param argument="--rescoring_engine" type="select" label="Rescoring engine" help="With percolator, only rescoring features are added to the idXML; run OpenMS PercolatorAdapter afterwards to compute scores and q-values. With mokapot, the rescoring is run here and the mokapot scores, q-values and PEPs are written into the idXML. The wrapped adapter defaults to mokapot; this wrapper defaults to percolator to match the nf-core/mhcquant workflow, which runs PercolatorAdapter as a separate step.">
+                <option value="percolator" selected="true">Percolator (add features only; rescore in a separate PercolatorAdapter step)</option>
+                <option value="mokapot">Mokapot (rescore and write q-values into the idXML)</option>
+            </param>
+            <when value="percolator"/>
+            <when value="mokapot">
+                <param argument="--test_fdr" type="float" value="0.05" min="0" max="1" label="Test FDR" help="FDR threshold at which mokapot's trained model is evaluated."/>
+            </when>
+        </conditional>
+        <section name="advanced" title="Advanced settings" expanded="false">
+            <param argument="--id_decoy_pattern" type="text" value="^DECOY_" label="Decoy protein regular expression" help="Regular expression matched against protein accessions to identify decoy PSMs, e.g. ^DECOY_ for OpenMS DecoyDatabase output. Must match the decoy naming of the search that produced the idXML.">
+                <!-- Regular expressions must reach the wrapped software unchanged:
+                     Galaxy's default sanitizer replaces characters such as | that
+                     are regular expression syntax. Quotes cannot occur in a
+                     sensible decoy pattern and are rejected, so the value can
+                     never break out of any quoting downstream. (The rejection
+                     itself cannot be covered by a tool test: parameter
+                     validation fails before the job runs, and a test case with
+                     an invalid parameter fails planemo's lint.) -->
+                <sanitizer sanitize="false"/>
+                <validator type="regex" message="The decoy pattern must not contain single or double quotes.">^[^'"]*$</validator>
+            </param>
+            <param argument="--lower_score_is_better" type="boolean" truevalue="True" falsevalue="False" checked="true" label="Lower score is better" help="Interpretation of the primary search engine score in the idXML (e.g. E-values and q-values are lower-is-better)."/>
+        </section>
+    </inputs>
+    <outputs>
+        <data name="idxml_rescored" format="idxml" from_work_dir="ms2rescore.idXML" label="${tool.name} on ${on_string}: rescored idXML"/>
+        <data name="feature_names" format="tabular" from_work_dir="ms2rescore.idXML.feature_names.tsv" label="${tool.name} on ${on_string}: feature names"/>
+        <data name="configuration" format="json" from_work_dir="ms2rescore.idXML.full-config.json" label="${tool.name} on ${on_string}: configuration"/>
+        <data name="pin" format="tabular" from_work_dir="ms2rescore.idXML.pin" label="${tool.name} on ${on_string}: PIN file">
+            <filter>rescoring_engine["rescoring_engine"] == "percolator"</filter>
+        </data>
+        <data name="mokapot_psms" format="tabular" from_work_dir="ms2rescore.idXML.psms.tsv" label="${tool.name} on ${on_string}: rescored PSMs (mokapot)">
+            <filter>rescoring_engine["rescoring_engine"] == "mokapot"</filter>
+        </data>
+    </outputs>
+    <!-- Test data provenance:
+         ms2rescore_rep1.mzml and ms2rescore_rep2.mzml are copies of the
+         mhcquant_ionannotator test data (ionannotator_rep1/2.mzml) in this
+         repository. ms2rescore_in.idxml derives from the mhcquant_ionannotator
+         ionannotator.idxml (Comet search of the HepG2 replicates, merged with
+         IDMerger): it is FDR-filtered and contains target PSMs only, so one
+         decoy hit per PeptideIdentification was added (reversed sequence,
+         DECOY_-prefixed protein accession, worse score), mimicking
+         DecoyDatabase output, to satisfy MS2Rescore's target-decoy input
+         requirement. ms2rescore_mokapot_in.idxml derives from the sage.tsv
+         test data of the ms2rescore tool in this directory (CompOmics,
+         Example input files for MS2Rescore, doi:10.5281/zenodo.10561462,
+         CC BY 4.0): the 160 best target PSMs (by the sage q-value) plus the 10 worst-scoring decoys were kept, ProForma +57.0216 was mapped
+         to Carbamidomethyl, and per-hit provenance metadata was dropped so
+         that all peptide hits carry the same UserParam set, as psm_utils
+         1.4.1 requires. ms2rescore_merged_in.idxml is the same fixture
+         rewritten as a 2-run IDMerger-style merge (spectra_data
+         [qExactive01819_A, qExactive01819_B], alternating id_merge_index
+         values) to exercise the merged spectrum staging with DeepLC.
+         ms2rescore_duplicate_runs.idxml is ms2rescore_in.idxml with the
+         spectra_data list rewritten to reference the same run twice, to
+         exercise the duplicate-run staging check.
+    -->
+    <tests>
+        <test expect_num_outputs="4">
+            <param name="psm_file" value="ms2rescore_in.idxml"/>
+            <param name="spectrum_path" value="ms2rescore_rep1.mzml,ms2rescore_rep2.mzml"/>
+            <section name="feature_generation">
+                <param name="ms2pip_model" value="fixture"/>
+                <param name="feature_generators" value="basic"/>
+            </section>
+            <output name="idxml_rescored">
+                <assert_contents>
+                    <has_text text="name=&quot;search_engine_score&quot;"/>
+                    <has_text text="name=&quot;charge_n&quot;"/>
+                    <has_text text="name=&quot;abs_ms1_error_ppm&quot;"/>
+                    <has_text text="DECOY_"/>
+                    <!-- Element counts are the stable invariants across
+                         environments; line counts and attribute serialization
+                         vary with the pyopenms/psm_utils versions the
+                         requirement set resolves to. -->
+                    <has_text text="&lt;PeptideIdentification" n="12" delta="2"/>
+                    <has_text text="&lt;PeptideHit" n="24" delta="4"/>
+                </assert_contents>
+            </output>
+            <output name="feature_names">
+                <assert_contents>
+                    <has_text text="psm_file&#9;COMET:lnRankSP"/>
+                    <has_text text="basic&#9;search_engine_score"/>
+                    <has_n_lines n="24" delta="12"/>
+                </assert_contents>
+            </output>
+            <output name="configuration">
+                <assert_contents>
+                    <has_text text="&quot;basic&quot;: {}"/>
+                    <has_text text="&quot;id_decoy_pattern&quot;: &quot;^DECOY_&quot;"/>
+                    <has_text text="&quot;lower_score_is_better&quot;: true"/>
+                </assert_contents>
+            </output>
+            <output name="pin">
+                <assert_contents>
+                    <has_text text="search_engine_score"/>
+                    <has_n_lines n="25"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="4">
+            <param name="psm_file" value="ms2rescore_mokapot_in.idxml"/>
+            <param name="spectrum_path" value="ms2rescore_rep1.mzml"/>
+            <section name="feature_generation">
+                <param name="ms2pip_model" value="fixture"/>
+                <param name="feature_generators" value="basic"/>
+            </section>
+            <conditional name="rescoring_engine">
+                <param name="rescoring_engine" value="mokapot"/>
+            </conditional>
+            <section name="advanced">
+                <!-- The default sanitizer replaces every character outside of
+                     letters, digits and ' -=_.()/+*^,:?!' with 'X', so this
+                     pattern would arrive at MS2Rescore as
+                     (REV_XDECOYX_XREVERSED). The configuration assertion below
+                     proves that the raw regular expression reaches MS2Rescore.
+                     The pattern combines the common decoy markers (REV_/DECOY_
+                     prefixes, _REVERSED suffix); MS2Rescore matches it with an
+                     unanchored search, so its _REVERSED branch classifies the
+                     fixture's decoys. -->
+                <param name="id_decoy_pattern" value="(REV_|DECOY_|_REVERSED)"/>
+            </section>
+            <output name="idxml_rescored">
+                <assert_contents>
+                    <has_text text="name=&quot;search_engine_score&quot;"/>
+                    <has_text text="name=&quot;q-value&quot;"/>
+                    <has_text text="name=&quot;PEP&quot;"/>
+                    <has_text text="_REVERSED"/>
+                    <has_text text="&lt;PeptideIdentification" n="170" delta="6"/>
+                    <has_text text="&lt;PeptideHit" n="170" delta="6"/>
+                </assert_contents>
+            </output>
+            <output name="feature_names">
+                <assert_contents>
+                    <has_text text="basic&#9;charge_n"/>
+                    <has_n_lines n="29" delta="12"/>
+                </assert_contents>
+            </output>
+            <output name="configuration">
+                <assert_contents>
+                    <has_text text="&quot;mokapot&quot;: {"/>
+                    <has_text text="&quot;test_fdr&quot;: 0.05"/>
+                    <has_text text="&quot;id_decoy_pattern&quot;: &quot;(REV_|DECOY_|_REVERSED)&quot;"/>
+                </assert_contents>
+            </output>
+            <output name="mokapot_psms">
+                <assert_contents>
+                    <has_text text="peptidoform"/>
+                    <has_text text="provenance:before_rescoring_qvalue"/>
+                    <has_text text="rescoring:charge_n"/>
+                    <has_n_lines n="171"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="4">
+            <!-- Exercises the merged-idXML spectrum staging: two spectra_data
+                 entries, two mzML inputs staged as a directory that is passed
+                 as the spectrum path argument, and DeepLC features computed
+                 per run. DeepLC does not open the mzML files (retention times
+                 are read from the idXML), so ms2rescore's own resolution of
+                 the staged directory is only covered by MS2PIP, which is
+                 verified locally but not in CI (see the testing notes in the
+                 README). -->
+            <param name="psm_file" value="ms2rescore_merged_in.idxml"/>
+            <param name="spectrum_path" value="ms2rescore_rep1.mzml,ms2rescore_rep2.mzml"/>
+            <section name="feature_generation">
+                <param name="ms2pip_model" value="fixture"/>
+                <param name="feature_generators" value="deeplc"/>
+                <param name="calibration_set_size" value="0.15"/>
+            </section>
+            <section name="advanced">
+                <param name="id_decoy_pattern" value="_REVERSED"/>
+            </section>
+            <output name="idxml_rescored">
+                <assert_contents>
+                    <has_text text="name=&quot;predicted_retention_time&quot;"/>
+                    <has_text text="name=&quot;rt_diff&quot;"/>
+                    <has_text text="_REVERSED"/>
+                    <has_text text="&lt;PeptideIdentification" n="170" delta="6"/>
+                    <has_text text="&lt;PeptideHit" n="170" delta="6"/>
+                </assert_contents>
+            </output>
+            <output name="feature_names">
+                <assert_contents>
+                    <has_text text="deeplc&#9;predicted_retention_time"/>
+                    <has_text text="deeplc&#9;rt_diff_best"/>
+                    <has_n_lines n="29" delta="12"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="4">
+            <!-- Covers the optional bundle and spectrum inputs: with MS2PIP
+                 deselected neither is needed, and no bundle has to be
+                 installed. The fixture's decoys carry the _REVERSED suffix, so
+                 the decoy pattern is set accordingly. -->
+            <param name="psm_file" value="ms2rescore_mokapot_in.idxml"/>
+            <section name="feature_generation">
+                <param name="feature_generators" value="basic"/>
+            </section>
+            <section name="advanced">
+                <param name="id_decoy_pattern" value="_REVERSED"/>
+            </section>
+            <output name="idxml_rescored">
+                <assert_contents>
+                    <has_text text="name=&quot;search_engine_score&quot;"/>
+                    <has_text text="_REVERSED"/>
+                    <has_text text="&lt;PeptideIdentification" n="170" delta="6"/>
+                    <has_text text="&lt;PeptideHit" n="170" delta="6"/>
+                </assert_contents>
+            </output>
+            <output name="feature_names">
+                <assert_contents>
+                    <has_text text="basic&#9;charge_n"/>
+                    <has_n_lines n="29" delta="12"/>
+                </assert_contents>
+            </output>
+            <output name="configuration">
+                <assert_contents>
+                    <has_text text="&quot;basic&quot;: {}"/>
+                    <has_text text="&quot;id_decoy_pattern&quot;: &quot;_REVERSED&quot;"/>
+                </assert_contents>
+            </output>
+            <output name="pin">
+                <assert_contents>
+                    <has_text text="search_engine_score"/>
+                    <has_n_lines n="171"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_failure="true">
+            <!-- The idXML references two spectrum files but only one is
+                 provided: the staging helper must fail before MS2Rescore
+                 runs. -->
+            <param name="psm_file" value="ms2rescore_in.idxml"/>
+            <param name="spectrum_path" value="ms2rescore_rep1.mzml"/>
+            <section name="feature_generation">
+                <param name="feature_generators" value="basic"/>
+            </section>
+            <assert_stderr>
+                <has_text text="Provide one mzML file per entry"/>
+            </assert_stderr>
+        </test>
+        <test expect_failure="true">
+            <!-- The idXML references the same run twice: the spectrum files
+                 cannot be staged unambiguously, so the staging helper must
+                 fail before MS2Rescore runs. -->
+            <param name="psm_file" value="ms2rescore_duplicate_runs.idxml"/>
+            <param name="spectrum_path" value="ms2rescore_rep1.mzml,ms2rescore_rep2.mzml"/>
+            <section name="feature_generation">
+                <param name="feature_generators" value="basic"/>
+            </section>
+            <assert_stderr>
+                <has_text text="Duplicate run name"/>
+            </assert_stderr>
+        </test>
+        <!-- ===================================================================
+             MS2PIP-dependent tests. Not run by CI.
+
+             VALIDATED: the tests below were run locally against the genuine
+             Immuno-HCD model bundle and pass (planemo test). They are commented
+             only because the model files cannot be committed. To re-enable
+             them, delete the comment terminator after this preamble and the
+             opener above the first test.
+
+             These need a genuine, complete Immuno-HCD model bundle registered
+             in test-data/ms2pip_models.loc, for example:
+
+                 fixture <tab> Fixture model <tab> 4.2.0 <tab> ${__HERE__}/model-bundle
+                 immuno-hcd <tab> MS2PIP Immuno-HCD <tab> 4.2.0 <tab> /path/to/bundle
+
+             The bundle must contain the Immuno-HCD model files, which are too
+             large to be committed (the MS2PIP model files are hosted at
+             https://zenodo.org/records/13270668). Supply them out of band and
+             add a matching row to test-data/ms2pip_models.loc whose value
+             column is 'immuno-hcd'. Without that row these tests fail at form
+             validation, because the bundle select has no such option.
+
+             Values asserted here are deliberately limited to feature presence,
+             not to any score: a substituted model produces different numbers,
+             and numerical correctness is tested upstream, not by this wrapper.
+
+        ===================================================================
+        <test expect_num_outputs="4">
+            <param name="psm_file" value="ms2rescore_mokapot_in.idxml"/>
+            <param name="spectrum_path" value="ms2rescore_rep1.mzml"/>
+            <section name="feature_generation">
+                <param name="ms2pip_model" value="immuno-hcd"/>
+                <param name="feature_generators" value="basic,ms2pip"/>
+            </section>
+            <output name="idxml_rescored">
+                <assert_contents>
+                    <has_text text="name=&quot;spec_pearson_norm&quot;"/>
+                    <has_text text="&lt;PeptideIdentification" n="170" delta="6"/>
+                </assert_contents>
+            </output>
+            <output name="feature_names">
+                <assert_contents>
+                    <has_text text="ms2pip&#9;spec_pearson_norm"/>
+                </assert_contents>
+            </output>
+        </test>
+
+        <test expect_num_outputs="4">
+            The merged fixture exercises MS2Rescore's own per-run spectrum
+            resolution, which only MS2PIP ever performs.
+            <param name="psm_file" value="ms2rescore_merged_in.idxml"/>
+            <param name="spectrum_path" value="ms2rescore_rep1.mzml,ms2rescore_rep2.mzml"/>
+            <section name="feature_generation">
+                <param name="ms2pip_model" value="immuno-hcd"/>
+                <param name="feature_generators" value="ms2pip"/>
+            </section>
+            <section name="advanced">
+                <param name="id_decoy_pattern" value="_REVERSED"/>
+            </section>
+            <output name="idxml_rescored">
+                <assert_contents>
+                    <has_text text="name=&quot;spec_pearson_norm&quot;"/>
+                </assert_contents>
+            </output>
+        </test>
+        -->
+    </tests>
+    <help><![CDATA[
+**What it does**
+
+This tool makes MS2Rescore chainable in OpenMS idXML workflows: an idXML with
+peptide-spectrum matches goes in, and an idXML with the MS2Rescore rescoring
+features (and optionally mokapot q-values) attached comes out. All other
+information of the input idXML (proteins, search parameters, run metadata) is
+preserved. It wraps the ``ms2rescore_cli.py`` adapter script of the
+nf-core/mhcquant pipeline, which runs MS2Rescore's feature generators
+(MS2PIP, DeepLC, basic) on the PSMs and writes them back into the idXML.
+
+With the default **percolator** rescoring engine, only rescoring features are
+added: the subsequent OpenMS **PercolatorAdapter** step performs the actual
+rescoring (this is how nf-core/mhcquant uses it; feature names for the
+PercolatorAdapter's ``-extra`` option can be taken from the feature names
+output). With the **mokapot** engine, the rescoring is performed here and the
+mokapot scores, q-values and PEPs are written into the idXML.
+
+-----
+
+**Inputs**
+
+- **Peptide-spectrum matches (idXML)**: all target and decoy matches without
+  FDR filtering, from a target-decoy search (decoys are required). The idXML
+  may be a single run or an OpenMS IDMerger merge; for merged files the
+  ``spectra_data`` list and ``id_merge_index`` values must be preserved.
+- **Spectrum file(s) (mzML)**: one mzML per entry of the idXML's
+  ``spectra_data`` list, in the same order. The tool stages the files under
+  the run names recorded in the idXML, as MS2Rescore matches spectra to PSM
+  runs by file name. Provide a single mzML for idXML files without
+  ``spectra_data``. Needed for MS2PIP features only; DeepLC uses the
+  retention times stored in the idXML, so the spectra can be left empty when
+  MS2PIP is deselected.
+- **Protein FASTA** (optional): only used by mokapot for picked-protein FDR.
+
+-----
+
+**Feature generators**
+
+- **basic**: charge state, one-hot encoded charges, absolute precursor mass
+  error and the search engine score.
+- **ms2pip**: correlation between observed and MS2PIP-predicted fragment ion
+  intensities, using the selected model bundle. The ``Immuno-HCD`` model is
+  the nf-core/mhcquant default for immunopeptidomics data. Bundles are
+  installed by an administrator with the 'MS2PIP models' data manager and
+  validated by ms2pip against the digests compiled into the installed
+  release; no model is downloaded at run time.
+- **deeplc**: predicted vs. observed retention time features. The calibration
+  set size is the fraction of target PSMs used for calibration.
+- Leave all generators empty to rescore only with the numeric UserParams
+  already present in the idXML (e.g. search engine features added by OpenMS
+  PSMFeatureExtractor).
+
+The default feature generators (MS2PIP and DeepLC) follow the nf-core/mhcquant
+pipeline, which uses the ``Immuno-HCD`` MS2PIP model. Note that mhcquant passes
+twice its fragment mass tolerance as ``ms2_tolerance`` (``2 *
+fragment_mass_tolerance``); this tool keeps the MS2Rescore default of 0.02 Da,
+so set the fragment mass tolerance accordingly in workflows.
+
+PSMs that could not get all selected features are removed from the output
+idXML, as in the upstream adapter.
+
+-----
+
+**Outputs**
+
+- **rescored idXML**: the input identifications with one float UserParam per
+  rescoring feature on each peptide hit (e.g. ``search_engine_score``,
+  ``charge_n``, ``spec_pearson_norm``, ``predicted_retention_time``). With
+  mokapot, also the mokapot score, q-value and PEP per hit.
+- **feature names**: the name of every feature per feature generator
+  (``feature_generator``/``feature_name`` table), including the features read
+  from the input idXML. Useful to configure downstream tools such as
+  PercolatorAdapter.
+- **configuration**: the full MS2Rescore configuration, including defaults.
+- **PIN file** (percolator engine only): the PSMs with their features in
+  Percolator PIN format.
+- **rescored PSMs** (mokapot engine only): the rescored PSMs in PSM-utils TSV
+  format.
+
+The results contain targets and decoys and are **not FDR-filtered**.
+
+-----
+
+**Credits**
+
+This tool wraps ``ms2rescore_cli.py``, written by Jonas Scheid (MIT license)
+for the nf-core/mhcquant pipeline: https://github.com/nf-core/mhcquant (see
+the header of the bundled copy for the exact upstream revision and the local
+changes).
+
+If you use this tool in your research, please cite MS2Rescore, and MS2PIP and
+DeepLC if you use their feature generators, and mokapot if you use the
+mokapot rescoring engine.
+    ]]></help>
+    <expand macro="citations"/>
+</tool>

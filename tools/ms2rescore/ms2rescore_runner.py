@@ -173,9 +173,9 @@ def build_config(inputs, model, filetype, spectra_mode):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("inputs", help="Galaxy inputs configfile (JSON)")
-    parser.add_argument("--bundle-path", required=True,
+    parser.add_argument("--bundle-path", default=None,
                         help="Directory holding the selected model bundle")
-    parser.add_argument("--model", required=True,
+    parser.add_argument("--model", default=None,
                         help="MS2PIP model name provided by the bundle")
     parser.add_argument("--output-path", default="result")
     parser.add_argument("--processes", default="1")
@@ -203,7 +203,14 @@ def main():
         "reader_kwargs": reader_kwargs(inputs),
     }
 
-    stage_models(args.bundle_path)
+    # The model bundle is only needed by the MS2PIP feature generator; the
+    # wrapper allows leaving it empty when MS2PIP is deselected.
+    if args.bundle_path:
+        stage_models(args.bundle_path)
+    elif "ms2pip" in inputs["feature_generators"]:
+        fail("The MS2PIP feature generator is selected but no MS2PIP model bundle is "
+             "selected. An administrator installs bundles with the 'MS2PIP models' data "
+             "manager; select one or deselect the MS2PIP feature generator.")
     composition["staged"] = stage_spectra_inputs(inputs)
 
     try:
