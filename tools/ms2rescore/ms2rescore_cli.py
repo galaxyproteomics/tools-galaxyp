@@ -5,8 +5,10 @@
 # https://github.com/nf-core/mhcquant/blob/e79532cbd76f9686997f908cb1ed54f56812a37f/bin/ms2rescore_cli.py
 # Changes against upstream: the unused `import pandas as pd` was dropped,
 # imports were reordered to satisfy flake8, and IdXMLWriter is called with
-# keyword arguments (see the comment in rescore_idxml). The logic is otherwise
-# unmodified.
+# keyword arguments (see the comment in rescore_idxml) when the input carries
+# spectra_data metadata, so the lossless in-place identification update path is
+# used.  Inputs without spectra_data fall back to writing from the PSM list
+# alone, as upstream did.  All other logic is unmodified.
 
 import importlib.resources
 import json
@@ -101,7 +103,7 @@ def rescore_idxml(input_file, output_file, config) -> None:
     # update path, which preserves them. That path resolves runs through the
     # spectra_data metadata of the input; idXML files without it do not have
     # that metadata, so they are written from the PSM list alone, as before.
-    if reader.protein_ids[0].metaValueExists("spectra_data"):
+    if reader.protein_ids and reader.protein_ids[0].metaValueExists("spectra_data"):
         writer = IdXMLWriter(
             output_file, protein_ids=reader.protein_ids, peptide_ids=peptide_ids_filtered
         )
