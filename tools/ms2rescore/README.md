@@ -19,8 +19,8 @@ and the requirement comments in each wrapper.
 
 The adapter `ms2rescore_cli.py` is vendored from nf-core/mhcquant (MIT license,
 (c) Jonas Scheid); see its header for the exact upstream revision and the local
-changes. The wrappers themselves are Apache-2.0 like the rest of this
-repository.
+changes. Both wrappers declare Apache-2.0, matching the upstream MS2Rescore
+license; the repository itself is licensed under the MIT `LICENSE` at its root.
 
 # MS2PIP model bundles
 
