@@ -17,6 +17,8 @@
     <requirements>
         <requirement type="package" version="@TOOL_VERSION@">ms2rescore</requirement>
         <requirement type="package" version="@MS2PIP_VERSION@">ms2pip</requirement>
+        <!-- The bioconda ms2rescore package depends on pyopenms >=3.3, which
+             provides the idXML reader/writer used by the idXML output mode. -->
     </requirements>
     <required_files>
         <include path="ms2rescore_runner.py"/>
@@ -134,6 +136,10 @@ python '$__tool_directory__/ms2rescore_runner.py'
             <param name="finetune" type="boolean" checked="false" label="Fine-tune DeepLC on high-confidence targets" help="Requires enough targets at 1% FDR and increases runtime."/>
         </section>
         <section name="rescoring" title="Rescoring settings" expanded="false">
+            <param name="rescoring_engine" type="select" label="Rescoring engine" help="Ristretto rescores the PSMs and estimates q-values. Add features only keeps the original search engine scores and ranks; use it to feed features to OpenMS PSMFeatureExtractor/PercolatorAdapter through the idXML output.">
+                <option value="ristretto" selected="true">Ristretto (rescore PSMs and estimate q-values)</option>
+                <option value="features_only">Add features only (no rescoring)</option>
+            </param>
             <param name="model" type="select" label="Ristretto model">
                 <option value="svm">Support vector machine (SVM)</option>
                 <option value="lda">Linear discriminant analysis (LDA, faster)</option>
@@ -162,23 +168,30 @@ python '$__tool_directory__/ms2rescore_runner.py'
                 <param name="sites" type="text" label="Sites" help="Comma-separated residues or termini, for example C or N-term."><sanitizer sanitize="false"/><validator type="empty_field"/></param>
             </repeat>
         </section>
+        <param name="write_idxml" type="boolean" checked="false" label="Write rescoring features back into idXML" help="Requires a single idXML identification input. Preserves search parameters, proteins and per-hit attributes from the input idXML and writes the features (and Ristretto scores, q-values and PEPs when rescoring is enabled) back into it."/>
         <param name="write_report" type="boolean" checked="true" label="Generate interactive HTML report"/>
         <param name="write_flashlfq" type="boolean" checked="false" label="Export targets for FlashLFQ" help="Only targets passing the reporting FDR are exported."/>
     </inputs>
     <outputs>
         <data name="psms" format="tabular" from_work_dir="result.tsv" label="${tool.name} on ${on_string}: rescored PSMs"/>
         <collection name="identifications" type="list" label="${tool.name} on ${on_string}: identification tables">
+            <filter>rescoring['rescoring_engine'] == "ristretto"</filter>
             <discover_datasets pattern="result\.(?P&lt;designation&gt;psms|peptidoforms|peptides|proteins)\.tsv" format="tabular" visible="false"/>
         </collection>
-        <data name="weights" format="tabular" from_work_dir="result.weights.tsv" label="${tool.name} on ${on_string}: feature weights"/>
+        <data name="weights" format="tabular" from_work_dir="result.weights.tsv" label="${tool.name} on ${on_string}: feature weights">
+            <filter>rescoring['rescoring_engine'] == "ristretto"</filter>
+        </data>
         <data name="features" format="tabular" from_work_dir="result.feature_names.tsv" label="${tool.name} on ${on_string}: feature names"/>
         <data name="configuration" format="json" from_work_dir="result.full-config.json" label="${tool.name} on ${on_string}: configuration"/>
         <data name="log" format="txt" from_work_dir="result.log.txt" label="${tool.name} on ${on_string}: log"/>
+        <data name="idxml_rescored" format="idxml" from_work_dir="result.idXML" label="${tool.name} on ${on_string}: idXML with rescoring features">
+            <filter>write_idxml</filter>
+        </data>
         <data name="report" format="html" from_work_dir="result.report.html" label="${tool.name} on ${on_string}: report">
-            <filter>write_report</filter>
+            <filter>write_report and rescoring['rescoring_engine'] == "ristretto"</filter>
         </data>
         <data name="flashlfq" format="tabular" from_work_dir="result.flashlfq.tsv" label="${tool.name} on ${on_string}: FlashLFQ targets">
-            <filter>write_flashlfq</filter>
+            <filter>write_flashlfq and rescoring['rescoring_engine'] == "ristretto"</filter>
         </data>
     </outputs>
     <!-- Test data: CompOmics (2024), Example input files for MS2Rescore v0.1,
@@ -386,6 +399,71 @@ python '$__tool_directory__/ms2rescore_runner.py'
             <assert_stderr><has_text text="No staged spectrum matches the run"/></assert_stderr>
         </test>
 
+        <!-- idXML feature-only tests ported from the ms2rescore_idxml work where
+             v4 semantics allow (Ristretto/mokapot-specific tests do not apply). -->
+        <test expect_num_outputs="5">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="ms2rescore_in.idxml" ftype="idxml"/></conditional>
+            <conditional name="psm_type"><param name="type" value="idxml"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="basic"/>
+            <section name="rescoring"><param name="rescoring_engine" value="features_only"/></section>
+            <param name="write_idxml" value="true"/>
+            <param name="write_report" value="false"/>
+            <section name="advanced"><param name="id_decoy_pattern" value="^DECOY_"/></section>
+            <output name="idxml_rescored">
+                <assert_contents>
+                    <has_text text="name=&quot;search_engine_score&quot;"/>
+                    <has_text text="name=&quot;charge_n&quot;"/>
+                    <has_text text="name=&quot;abs_ms1_error_ppm&quot;"/>
+                    <has_text text="DECOY_"/>
+                    <has_text text="&lt;PeptideIdentification" n="12" delta="2"/>
+                    <has_text text="&lt;PeptideHit" n="24" delta="4"/>
+                </assert_contents>
+            </output>
+            <output name="features">
+                <assert_contents>
+                    <has_text text="psm_file&#9;COMET:lnRankSP"/>
+                    <has_text text="basic&#9;search_engine_score"/>
+                    <has_n_lines n="24" delta="12"/>
+                </assert_contents>
+            </output>
+            <output name="configuration">
+                <assert_contents>
+                    <has_text text="&quot;basic&quot;: {}"/>
+                    <has_text text="&quot;id_decoy_pattern&quot;: &quot;^DECOY_&quot;"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="5">
+            <param name="bundle" value="fixture"/>
+            <conditional name="psm_input"><param name="mode" value="single"/><param name="psm_file" value="ms2rescore_merged_in.idxml" ftype="idxml"/></conditional>
+            <conditional name="psm_type"><param name="type" value="idxml"/></conditional>
+            <conditional name="spectra"><param name="mode" value="none"/></conditional>
+            <param name="feature_generators" value="deeplc"/>
+            <section name="prediction"><param name="calibration_fraction" value="0.15"/></section>
+            <section name="rescoring"><param name="rescoring_engine" value="features_only"/></section>
+            <param name="write_idxml" value="true"/>
+            <param name="write_report" value="false"/>
+            <section name="advanced"><param name="id_decoy_pattern" value="_REVERSED"/></section>
+            <output name="idxml_rescored">
+                <assert_contents>
+                    <has_text text="name=&quot;predicted_retention_time&quot;"/>
+                    <has_text text="name=&quot;rt_diff&quot;"/>
+                    <has_text text="_REVERSED"/>
+                    <has_text text="&lt;PeptideIdentification" n="170" delta="6"/>
+                    <has_text text="&lt;PeptideHit" n="170" delta="6"/>
+                </assert_contents>
+            </output>
+            <output name="features">
+                <assert_contents>
+                    <has_text text="deeplc&#9;predicted_retention_time"/>
+                    <has_text text="deeplc&#9;rt_diff_best"/>
+                    <has_n_lines n="29" delta="12"/>
+                </assert_contents>
+            </output>
+        </test>
+
         <!-- ===================================================================
              MS2PIP-dependent tests. Not run by CI.
 
@@ -492,12 +570,19 @@ fixed modifications add modifications omitted from the identification file.
 The main PSM output retains scores, q-values, posterior error probabilities and features
 in PSM-utils TSV format. The identification collection contains PSM, peptidoform and
 peptide tables, and a protein-group table when every PSM has protein assignments.
-These results contain targets and decoys and are **not FDR-filtered**. Only the best
-match per spectrum is retained after rescoring. The reporting FDR controls summary
-statistics and the optional FlashLFQ export of high-confidence targets; it does not
-filter the main results. The configuration, feature list, weights and log document
-the settings and feature usage. The optional HTML report provides interactive quality
-control plots.
+These results contain targets and decoys and are **not FDR-filtered**. With Ristretto,
+only the best match per spectrum is retained after rescoring. The reporting FDR
+controls summary statistics and the optional FlashLFQ export of high-confidence
+targets; it does not filter the main results. The configuration, feature list, weights
+and log document the settings and feature usage. The optional HTML report provides
+interactive quality control plots.
+
+The **Add features only** rescoring engine skips Ristretto and keeps the original
+search-engine scores and ranks; combine it with **Write rescoring features back into
+idXML** to prepare an idXML file for OpenMS PSMFeatureExtractor and PercolatorAdapter
+(the feature names output lists the feature columns). The idXML output preserves the
+input search parameters, proteins and per-hit attributes and adds the rescoring
+features (and Ristretto scores, q-values and PEPs when rescoring is enabled).
 
 See the `MS2Rescore documentation <https://ms2rescore.readthedocs.io/en/v4.0.2/>`_
 for input formats, search-engine-specific notes and feature descriptions.
