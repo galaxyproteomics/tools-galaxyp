@@ -96,7 +96,15 @@ Main:
 - With `OpenMSTool -write_ctd ./` a CTD (names OpenMSTool.ctd) file is
   generated that contains the default values.
 - A call to `fill_ctd.py` fills in the values from the json config files into
-  the CTD file
+  the CTD file.  It also carries a runtime workaround (search for
+  `WORKAROUND(OpenMS)` in the script): OpenMS parses an empty value of an
+  optional numeric parameter as `0.0` (an active filter), so the script
+  restores the parameter's default for empty values.  Its counterpart in the
+  generator is the CTDConverter rule that turns a numeric CTD parameter with a
+  NaN default (OpenMS `required="false"` score filters that are disabled with
+  `NAN`, e.g. `IDFilter -score:psm`, `IsobaricWorkflow -psm_score`) into an
+  optional Galaxy parameter without a value: Galaxy tool schemas reject
+  `value=""` for floats and a required float cannot carry NaN in a workflow.
 - The actual tool is called `OpenMSTool -ini OpenMSTool.ctd` and also all input
   and output parameters are given on the command line.
 
