@@ -182,14 +182,24 @@ def engine_datasets(engine):
     """The dataset entries of one engine repeat entry.
 
     A repeat entry whose optional data parameter was left unset arrives as an
-    empty list (or a missing key); a conditional search step that was skipped
-    can also produce placeholder expression.json datasets. Such entries have no
-    bundle and are ignored.
+    empty list (or a missing key), or as a placeholder dataset for the null
+    value: Galaxy wraps it as ``NoneDataset`` (element identifier and source
+    path ``None``) or, in some paths, as an ``expression.json`` placeholder
+    containing ``null``. Such entries have no bundle and are ignored.
     """
     value = engine.get("idparquet")
     if not value:
         return []
-    return [entry for entry in as_list(value) if entry.get("ext") != "expression.json"]
+    datasets = []
+    for entry in as_list(value):
+        if entry.get("element_identifier") in (None, "None"):
+            continue
+        if entry.get("source_path") in (None, "None"):
+            continue
+        if entry.get("ext") == "expression.json":
+            continue
+        datasets.append(entry)
+    return datasets
 
 
 def stage_engines(inputs_path, target_root):
