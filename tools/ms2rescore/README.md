@@ -1,5 +1,9 @@
 # MS2PIP model bundles
 
+The wrapper can also run feature generation only and write the rescoring features
+back into a single input idXML file for OpenMS PSMFeatureExtractor and
+PercolatorAdapter; the feature names output lists the feature columns.
+
 MS2Rescore needs an administrator-provisioned MS2PIP model bundle, provided through
 Galaxy's `ms2pip_models` tool data table. There is no download fallback in the
 wrapper: select the MS2PIP model bundle in the tool form, or deselect the MS2PIP
