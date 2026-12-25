@@ -1,5 +1,8 @@
+<!-- The version suffix is pinned to 1 for this tool (the other wrappers use the
+     shared @VERSION_SUFFIX@ token), so only the quantmsrescoring_psm_feature_clean
+     Tool Shed repository receives a new revision. -->
 <tool id="quantmsrescoring_psm_feature_clean" name="quantms-rescoring psm_feature_clean"
-    version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    version="@TOOL_VERSION@+galaxy1" profile="@PROFILE@">
     <description>remove peptide-spectrum matches whose spectra are missing or unusable</description>
     <macros>
         <import>macros.xml</import>
@@ -12,8 +15,7 @@
     <command detect_errors="aggressive"><![CDATA[
 @EXPORT_JOB_ENV@
 @STAGE_ENGINES@
-rescoring psm_feature_clean
-@IDPARQUET_ARGS@
+@STAGED_IDPARQUET_ARGS@
     --mzml '$mzml'
     --output output.idparquet
     ]]></command>
@@ -22,7 +24,11 @@ rescoring psm_feature_clean
     </configfiles>
     <inputs>
         <repeat name="engines" title="Search engine identification" min="1">
-            <expand macro="idparquet_input"/>
+            <!-- Optional so a repeat entry can be left unset: in a workflow the
+                 entry can be connected to a conditional search step that was
+                 skipped (which produces an empty/null value). Empty entries are
+                 ignored by the staging script; at least one engine must remain. -->
+            <expand macro="idparquet_input" optional="true"/>
         </repeat>
         <param argument="--mzml" type="data" format="mzml" label="Spectrum file"
             help="The mzML file the PSMs were identified from. A PSM is dropped when its spectrum reference is absent from this file, when the spectrum has no peaks, or when its score is missing or infinite."/>
@@ -101,6 +107,32 @@ rescoring psm_feature_clean
             </repeat>
             <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
         </test>
+        <!-- an empty repeat entry is ignored: comet and msgf still merge into one bundle -->
+        <test expect_num_outputs="1">
+            <repeat name="engines">
+                <param name="idparquet" value="comet.idparquet/psms.parquet,comet.idparquet/proteins.parquet,comet.idparquet/protein_groups.parquet,comet.idparquet/search_params.parquet" ftype="parquet"/>
+            </repeat>
+            <repeat name="engines">
+                <!-- an unset optional parameter (a skipped conditional step) arrives as a null placeholder -->
+                <param name="idparquet" value_json="null"/>
+            </repeat>
+            <repeat name="engines">
+                <param name="idparquet" value="msgf.idparquet/psms.parquet,msgf.idparquet/proteins.parquet,msgf.idparquet/protein_groups.parquet,msgf.idparquet/search_params.parquet" ftype="parquet"/>
+            </repeat>
+            <param name="mzml" value="TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01.mzML" ftype="mzml"/>
+            <output_collection name="output" type="list" count="4">
+                <element name="psms.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="50000"/>
+                    </assert_contents>
+                </element>
+                <element name="search_params.parquet" ftype="parquet">
+                    <assert_contents>
+                        <has_size min="12000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
     </tests>
     <help format="markdown"><![CDATA[
 ## What it does
@@ -120,7 +152,9 @@ rebuilt from what remains, and the search parameters are carried over.
 Add one entry per search engine whose identifications should be merged: for
 example the Comet and the MS-GF+ bundles for the same run. **The order does not
 matter** — the merge priority (Comet, then MS-GF+, then Sage) is read from each
-bundle's `search_params.parquet`.
+bundle's `search_params.parquet`. An entry can be left empty (for example a
+conditional search step that was skipped); empty entries are ignored, but at
+least one engine bundle is required.
 
 Engines are merged. Runs are not: everything given to one invocation is treated
 as one identification set.

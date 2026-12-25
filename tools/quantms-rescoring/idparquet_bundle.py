@@ -34,6 +34,8 @@ Commands, grouped by what a run needs:
     identifications (``--idparquet`` is repeatable there). Bundles are staged as
     ``engines/0.idparquet``, ``engines/1.idparquet``, ...; the merge priority is
     read from each bundle's ``search_params.parquet``, so the order is immaterial.
+    Empty repeat entries (for example a conditional search step that was skipped)
+    are ignored; at least one engine must provide a complete bundle.
 """
 
 import argparse
@@ -176,16 +178,47 @@ def stage(inputs_path, target):
     stage_bundle(read_inputs(inputs_path)["idparquet"], target, "bundle")
 
 
+def engine_datasets(engine):
+    """The dataset entries of one engine repeat entry.
+
+    A repeat entry whose optional data parameter was left unset arrives as an
+    empty list (or a missing key), or as a placeholder dataset for the null
+    value: Galaxy wraps it as ``NoneDataset`` (element identifier and source
+    path ``None``) or, in some paths, as an ``expression.json`` placeholder
+    containing ``null``. Such entries have no bundle and are ignored.
+    """
+    value = engine.get("idparquet")
+    if not value:
+        return []
+    datasets = []
+    for entry in as_list(value):
+        if entry.get("element_identifier") in (None, "None"):
+            continue
+        if entry.get("source_path") in (None, "None"):
+            continue
+        if entry.get("ext") == "expression.json":
+            continue
+        datasets.append(entry)
+    return datasets
+
+
 def stage_engines(inputs_path, target_root):
     engines = as_list(read_inputs(inputs_path)["engines"])
     if not engines:
         fail("no search engine identification given")
-    for index, engine in enumerate(engines):
-        bundle = os.path.join(target_root, f"{index}.idparquet")
-        stage_bundle(engine["idparquet"], bundle, f"search engine {index + 1}")
+    staged = 0
+    for engine in engines:
+        datasets = engine_datasets(engine)
+        if not datasets:
+            continue
+        bundle = os.path.join(target_root, f"{staged}.idparquet")
+        stage_bundle(datasets, bundle, f"search engine {staged + 1}")
         # The directories are numbered, which is enough for the tools (they read
         # the engine from search_params.parquet), but the log should name it.
-        print(f"search engine {index}: {engine_name(bundle)}", file=sys.stderr)
+        print(f"search engine {staged}: {engine_name(bundle)}", file=sys.stderr)
+        staged += 1
+    if not staged:
+        fail("no search engine identification given")
 
 
 def main():
